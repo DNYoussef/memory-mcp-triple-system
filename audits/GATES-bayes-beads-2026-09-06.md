@@ -37,3 +37,7 @@ Unit of delivery: both broken MCP tools return real results from a fresh server 
   EXPECT: FRESH_SERVER_OK
   CWD: ..
   EVIDENCE: exit=0; shell=C:\Program Files\Git\bin\bash.exe; cwd=D:\Projects\memory-mcp-triple-system; path=53ab4bbfb421/90 entries; EXPECT=matched; output-sha256=f54cef2a52f06ca5a79259a8e7f52f79f97b289aca16a2645acde2e83ae6f338; output-bytes=342
+
+## Cross-model verification log
+- 2026-09-06 claude: gate-check --reverify ALL MET (6/6) after final edit, before commit 6e3c6b7
+- 2026-09-06 codex gpt-6-astra medium: re-ran G1,G3,G4,G5,G6 CHECK commands directly, CODEX_REVERIFY 5/5 green (G2 is a pure file inspection, not re-run)
