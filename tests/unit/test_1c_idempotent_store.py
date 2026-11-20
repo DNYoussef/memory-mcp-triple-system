@@ -194,6 +194,30 @@ def test_repeat_reply_keeps_the_hook_success_prefix(make):
     assert _memory_store_succeeded({"tool_response": repeat["content"]})
 
 
+def test_document_embedder_serves_document_vectors_and_spec():
+    """Production wiring: the pinned pipeline behind the store's encode(texts) contract, lazily."""
+    from src.indexing import embedding_pipeline as ep
+
+    calls = []
+
+    class Pipe:
+        model_name, revision, embedding_dim, max_seq_length = ep.PIN_MODEL, ep.PIN_REVISION, 4, 2048
+
+        def encode(self, texts, *, prompt_name):
+            calls.append((list(texts), prompt_name))
+            return [[0.5] * 4 for _ in texts]
+    loads = []
+    doc = ep.DocumentEmbedder(lambda: loads.append(1) or Pipe())
+    assert loads == []  # wiring does not load the model
+    assert doc.encode(["a", "b"]) == [[0.5] * 4, [0.5] * 4]
+    assert calls == [(["a", "b"], ep.DOCUMENT)]
+    assert doc.spec == {"model_id": ep.PIN_MODEL, "revision": ep.PIN_REVISION, "dimension": 4, "dtype": "float32-le",
+                        "normalization": "model", "truncation": "max_seq_length=2048", "prompt_name": ep.DOCUMENT}
+    assert idem_v2.embedder_spec(doc, 4) == doc.spec
+    with pytest.raises(ep.EmbeddingProvenanceError):
+        doc.encode(["q"], prompt_name=ep.QUERY)
+
+
 def test_archive_and_rehydrate_keep_lineage(make):
     svc = make()
     cid = svc.ingest(TEXT, dict(META))["chunk_ids"][0]
