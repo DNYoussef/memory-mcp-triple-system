@@ -47,7 +47,7 @@ class MemoryLifecycleManager(StageTransitionsMixin, ConsolidationMixin):
     4. Rehydratable (1% score, >90 days, lossy key only)
 
     Rekindling: Query matches archived → rehydrate → promote to active
-    Consolidation: Merge similar chunks (cosine >0.95)
+    Consolidation: Merge similar chunks (cosine >= CONSOLIDATION_THRESHOLD)
 
     NASA Rule 10 Compliant: All methods ≤60 LOC
     """

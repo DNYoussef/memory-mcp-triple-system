@@ -4,7 +4,7 @@ Nexus Processor: Unified Multi-Tier RAG Retrieval Pipeline.
 Implements 5.5-step SOP (MEM-QWEN-002):
 1. Recall - Query all 3 tiers (Vector + HippoRAG + Bayesian)
 2. Filter - Confidence threshold (>0.3)
-3. Deduplicate - Cosine similarity (>0.95)
+3. Deduplicate - Cosine similarity (>= DEDUP_THRESHOLD)
 4. Rank - Weighted scoring (Vector 0.4 + HippoRAG 0.4 + Bayesian 0.2)
 4.5 Rerank - Cross-encoder precision refinement (optional, MEM-QWEN-002)
 5. Compress - Curated core pattern (mode-aware)
@@ -21,7 +21,7 @@ from loguru import logger
 # Import mixins for modular architecture (ISS-004 fix)
 from .tier_queries import TierQueryMixin
 from .processing_utils import ProcessingUtilsMixin, LostInMiddleMitigation
-from ..indexing.embedding_pipeline import DOCUMENT
+from ..indexing.embedding_pipeline import DEDUP_THRESHOLD, DOCUMENT
 
 
 class NexusProcessor(TierQueryMixin, ProcessingUtilsMixin):
@@ -31,7 +31,7 @@ class NexusProcessor(TierQueryMixin, ProcessingUtilsMixin):
     Steps:
     1. Recall (query all tiers, top-50 candidates)
     2. Filter (confidence >0.3)
-    3. Deduplicate (cosine >0.95)
+    3. Deduplicate (cosine >= DEDUP_THRESHOLD)
     4. Rank (weighted sum)
     5. Compress (curated core: top-5 + extended: 15-25)
     """
@@ -45,7 +45,7 @@ class NexusProcessor(TierQueryMixin, ProcessingUtilsMixin):
         reranker: Any = None,
         bayesian_graph_sync: Any = None,
         confidence_threshold: float = 0.3,
-        dedup_threshold: float = 0.95,
+        dedup_threshold: float = DEDUP_THRESHOLD,
         weights: Optional[Dict[str, float]] = None,
         rerank_top_k: int = 30,
         rerank_enabled: bool = True,
@@ -62,7 +62,7 @@ class NexusProcessor(TierQueryMixin, ProcessingUtilsMixin):
             reranker: RerankerService instance (MEM-QWEN-002)
             bayesian_graph_sync: BayesianGraphSync instance (BAY-005 feedback loop)
             confidence_threshold: Minimum confidence for filtering (default: 0.3)
-            dedup_threshold: Cosine similarity threshold for deduplication (default: 0.95)
+            dedup_threshold: Cosine similarity threshold for deduplication (default: DEDUP_THRESHOLD)
             weights: Tier weights for ranking (default: {vector: 0.4, hipporag: 0.4, bayesian: 0.2})
             rerank_top_k: Number of candidates to pass through reranker (default: 30)
             rerank_enabled: Enable/disable reranking step (default: True)

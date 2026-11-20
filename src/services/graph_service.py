@@ -27,7 +27,7 @@ from .graph_node_manager import GraphNodeManager
 from .graph_edge_manager import GraphEdgeManager
 from .graph_query_service import GraphQueryService
 from .graph_persistence import GraphPersistence
-from ..indexing.embedding_pipeline import DOCUMENT
+from ..indexing.embedding_pipeline import DOCUMENT, ENTITY_LINK_THRESHOLD
 
 
 class GraphService:
@@ -280,7 +280,7 @@ class GraphService:
         self,
         entity_id: str,
         embedder: Any,
-        similarity_threshold: float = 0.85,
+        similarity_threshold: float = ENTITY_LINK_THRESHOLD,
         max_links: int = 3,
     ) -> int:
         """

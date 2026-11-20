@@ -31,6 +31,13 @@ PIN_REVISION = "f9972ac22e696a105c482202646979e33e4b5a1e"
 QUERY = "SearchQuery"
 DOCUMENT = "Document"
 PROMPTS = (QUERY, DOCUMENT)
+# Similarity lines calibrated for THIS model (laneC/work/p1a/calib_1a.py -> calib-1a.json): the gemma value at
+# the quantile where the MiniLM line sat on fixed pairs from the judged backup corpus. Old MiniLM value after "was".
+CONSOLIDATION_THRESHOLD = 0.973  # was 0.95; distinct-pair merge rate 6.9e-6 kept, planted near-dups 299/300
+DEDUP_THRESHOLD = 0.973  # was 0.95; same pairs and rule as consolidation
+CHUNK_BOUNDARY_THRESHOLD = 0.807  # was 0.5; adjacent-sentence boundary rate 0.950 kept (3000 pairs)
+ENTITY_LINK_THRESHOLD = 0.929  # was 0.85; entity-name pair link rate 1.6e-4 kept (1500 names)
+
 # ponytail: bounded provenance ledger; a caller that encodes more than this before writing gets a refusal
 ISSUED_CAP = 65536
 

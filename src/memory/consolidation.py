@@ -13,6 +13,7 @@ from loguru import logger
 
 from ._mutation_lock import guarded_mutation
 from ..stores import durable_ack
+from ..indexing.embedding_pipeline import CONSOLIDATION_THRESHOLD
 
 
 def _tag_list(value) -> List[str]:
@@ -35,12 +36,12 @@ class ConsolidationMixin:
     """
 
     @guarded_mutation
-    def consolidate_similar(self, threshold: float = 0.95) -> int:
+    def consolidate_similar(self, threshold: float = CONSOLIDATION_THRESHOLD) -> int:
         """
         Consolidate similar chunks (merge if cosine >threshold).
 
         Args:
-            threshold: Cosine similarity threshold (default: 0.95)
+            threshold: Cosine similarity threshold (default: CONSOLIDATION_THRESHOLD, calibrated in 1A)
 
         Returns:
             Number of chunks consolidated

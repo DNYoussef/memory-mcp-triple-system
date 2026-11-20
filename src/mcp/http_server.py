@@ -694,11 +694,11 @@ async def raptor_cluster() -> Dict[str, Any]:
 
 @app.post("/tools/consolidate", dependencies=[Depends(require_tool_api_key)])
 async def consolidate_memories() -> Dict[str, Any]:
-    """Consolidate similar memories (merge if cosine > 0.95)."""
+    """Consolidate similar memories (merge above the calibrated CONSOLIDATION_THRESHOLD)."""
     try:
         manager = get_lifecycle_manager()
         if hasattr(manager, "consolidate_similar"):
-            count = await asyncio.to_thread(manager.consolidate_similar, 0.95)
+            count = await asyncio.to_thread(manager.consolidate_similar)
             return {"consolidated_count": count}
         return {"consolidated_count": 0, "note": "consolidation not available"}
     except Exception as e:

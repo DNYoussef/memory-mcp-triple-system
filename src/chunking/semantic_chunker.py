@@ -16,6 +16,9 @@ import numpy as np
 from loguru import logger
 
 
+from ..indexing.embedding_pipeline import CHUNK_BOUNDARY_THRESHOLD
+
+
 class SemanticChunker:
     """Chunks markdown files semantically."""
 
@@ -24,7 +27,7 @@ class SemanticChunker:
         min_chunk_size: int = 128,
         max_chunk_size: int = 512,
         overlap: int = 50,
-        similarity_threshold: float = 0.5,
+        similarity_threshold: float = CHUNK_BOUNDARY_THRESHOLD,
         embedding_pipeline: Optional[Any] = None,
     ):
         """
