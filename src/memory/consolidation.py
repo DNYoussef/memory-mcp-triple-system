@@ -6,12 +6,24 @@ NASA Rule 10 Compliant: All functions <=60 LOC
 """
 
 from typing import Dict, List, Any, Optional
+import json
 from datetime import datetime
 import numpy as np
 from loguru import logger
 
 from ._mutation_lock import guarded_mutation
 from ..stores import durable_ack
+
+
+def _tag_list(value) -> List[str]:
+    """Stored tags are a JSON string (sanitize_metadata); a set() of that string would be its characters."""
+    if isinstance(value, str):
+        try:
+            value = json.loads(value)
+        except ValueError:
+            return [value]
+        return [str(t) for t in value] if isinstance(value, list) else [str(value)]
+    return list(value or [])
 
 
 class ConsolidationMixin:
@@ -119,6 +131,8 @@ class ConsolidationMixin:
     ):
         """Merge two similar chunks."""
         merged_text, merged_metadata = self._merge_chunks(doc1, doc2, meta1, meta2)
+        # Chroma takes scalar metadata only: the merged tag list is stored as JSON, like every other write
+        merged_metadata = self.vector_indexer.sanitize_metadata(merged_metadata)
         # 1A: the merged text always gets its own vector from the shared embedder, checked before the write
         merged_embedding = self._embed_text(merged_text)
         self.vector_indexer.check_write([merged_embedding])
@@ -208,8 +222,8 @@ class ConsolidationMixin:
         merged_metadata = metadata1.copy()
 
         # Merge tags
-        tags1 = set(metadata1.get("tags", []))
-        tags2 = set(metadata2.get("tags", []))
+        tags1 = set(_tag_list(metadata1.get("tags")))
+        tags2 = set(_tag_list(metadata2.get("tags")))
         merged_metadata["tags"] = list(tags1 | tags2)
 
         # Take max score
