@@ -26,7 +26,7 @@ from loguru import logger
 from .stage_transitions import StageTransitionsMixin
 from .consolidation import ConsolidationMixin
 from ._mutation_lock import guarded_mutation
-from ..stores import durable_ack
+from ..stores import durable_ack, idem_v2
 from ..indexing.embedding_pipeline import DOCUMENT
 
 # Archival keeps ONLY the summary (the chunk is deleted from the vector store),
@@ -86,7 +86,56 @@ class MemoryLifecycleManager(StageTransitionsMixin, ConsolidationMixin):
         self.archive_threshold = 30
         self.rehydrate_threshold = 90
 
+        # 1C: v2 rows (ids mc2:...) carry receipts; their transitions go through idem_v2's redo journal and keep
+        # lineage markers and generation sidecars current. Legacy rows keep the code paths below unchanged.
+        self._idem = None
+        try:
+            self._idem = idem_v2.IdemStore.for_indexer(vector_indexer, kv_store)
+        except ValueError as e:
+            logger.error(f"1C receipts disabled for lifecycle: {e}")
+        if self._idem is not None:
+            try:
+                with self._mutation_lock:
+                    self._idem.bind()
+                    if self._idem.recover(self._idem_checkpoint_now):
+                        logger.warning("Finished a lifecycle transaction an earlier process left in its journal")
+            except Exception as e:  # the journal stays; the next v2 transition retries it first
+                logger.error(f"Lifecycle journal recovery failed: {e}")
+
         logger.info("MemoryLifecycleManager initialized")
+
+    def _idem_lifecycle_checkpoint(self, step: str) -> None:
+        """Post-durability boundary hook of a v2 lifecycle transaction (CONTRACT), under the mutation lock. No-op."""
+
+    def _idem_checkpoint_now(self, step: str) -> None:
+        self._idem_lifecycle_checkpoint(step)  # looked up per call, so an installed hook is always the one used
+
+    def _v2_transact(self, operation: str, rows: Dict[str, Any], kv: Dict[str, Any],
+                     markers: Dict[str, Any], metadatas: List[Dict[str, Any]]) -> None:
+        """One journaled v2 transition. metadatas: the rows' metadata, naming the notes whose sidecars change."""
+        if self._idem is None:
+            raise RuntimeError("v2 row without a receipt directory; not transitioned")
+        notes = sorted({m["v2_note_key"] for m in metadatas if isinstance(m, dict) and m.get("v2_note_key")})
+        self._idem.transact({"operation": operation, "rows": rows, "kv": kv, "markers": markers, "notes": notes},
+                            self._idem_checkpoint_now)
+
+    def _v2_row(self, chunk_id: str) -> Dict[str, Any]:
+        row = self._idem.rows([chunk_id]).get(chunk_id) if self._idem is not None else None
+        if row is None:
+            raise RuntimeError(f"v2 row {chunk_id} could not be read from both vector authorities")
+        return row
+
+    def _v2_document_vector(self, text: str) -> List[float]:
+        """Embed a document under the ACTIVE generation; an embedder of another configuration is refused."""
+        if self.embedding_pipeline is None:
+            raise RuntimeError("no embedder: a document cannot be (re)embedded")
+        vector = idem_v2.as_vectors(self.embedding_pipeline.encode([text]), 1)[0]
+        manifest = self._idem.manifest()
+        spec = idem_v2.embedder_spec(self.embedding_pipeline, len(vector))
+        if manifest is not None and idem_v2.canonical(spec) != idem_v2.canonical(manifest["spec"]):
+            raise RuntimeError(f"embedder {spec['model_id']} is not the active generation's "
+                               f"{manifest['spec']['model_id']}")
+        return vector
 
     @guarded_mutation
     def cleanup_expired(self) -> int:
@@ -124,6 +173,8 @@ class MemoryLifecycleManager(StageTransitionsMixin, ConsolidationMixin):
         Returns:
             True if rekindled successfully, False otherwise
         """
+        if idem_v2.is_v2(chunk_id):  # 1C: a v2 archive holds its full text; no file read, no summary
+            return self._idem_rehydrate(chunk_id)
         # Retrieve summary and metadata
         summary, metadata_str = self._get_archived_data(chunk_id)
         if not summary:

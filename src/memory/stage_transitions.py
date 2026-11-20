@@ -11,7 +11,7 @@ from datetime import datetime, timedelta
 from loguru import logger
 
 from ._mutation_lock import guarded_mutation
-from ..stores import durable_ack
+from ..stores import durable_ack, idem_v2
 
 
 class StageTransitionsMixin:
@@ -78,6 +78,10 @@ class StageTransitionsMixin:
                         "demoted_at_ts": _now.timestamp(),
                     }
                 )
+                if idem_v2.is_v2(chunk_id):
+                    self._v2_restage(chunk_id, "demote", "demoted", metadata)
+                    demoted += 1
+                    continue
                 self.vector_indexer.collection.update(
                     ids=[chunk_id], metadatas=[metadata]
                 )
@@ -158,6 +162,16 @@ class StageTransitionsMixin:
                     "archived_at_ts": now.timestamp(),
                 }
             )
+            if idem_v2.is_v2(chunk_id):
+                # 1C: a v2 archive keeps the FULL text (rehydration re-embeds exactly what was stored), one key
+                try:
+                    self._v2_transact("archive", {chunk_id: None},
+                                      {f"archived:{chunk_id}": {"text": full_text, "metadata": metadata}},
+                                      {chunk_id: idem_v2.marker(chunk_id, "archived", [])}, [metadata])
+                    archived_count += 1
+                except Exception as e:
+                    logger.error(f"Failed to archive v2 chunk {chunk_id}: {e}")
+                continue
 
             # Compress and store
             summary = self._summarize(full_text)
@@ -216,6 +230,9 @@ class StageTransitionsMixin:
         rehydratable_count = 0
         for key in archived_keys:
             chunk_id = key.replace("archived:", "")
+            if idem_v2.is_v2(chunk_id):
+                rehydratable_count += self._v2_make_rehydratable(chunk_id, threshold)
+                continue
 
             # Check archival age
             metadata_str = self.kv_store.get(f"archived:{chunk_id}:metadata")
@@ -261,6 +278,55 @@ class StageTransitionsMixin:
             f"(>{threshold} days archived)"
         )
         return rehydratable_count
+
+    # ---------------------------------------------------------- 1C: v2 rows (journaled, with lineage)
+    def _v2_restage(self, chunk_id: str, operation: str, state: str, metadata: Dict) -> None:
+        """Change a v2 row's lifecycle metadata in place (its vector and text are unchanged)."""
+        row = self._v2_row(chunk_id)
+        metadata = {**row["metadata"], **metadata}
+        self._v2_transact(operation, {chunk_id: {"text": row["text"], "metadata": metadata,
+                                                 "embedding": row["embedding"]}},
+                          {}, {chunk_id: idem_v2.marker(chunk_id, state, [chunk_id])}, [metadata])
+
+    def _v2_make_rehydratable(self, chunk_id: str, threshold: int) -> int:
+        try:
+            held = self._idem.kv_json(f"archived:{chunk_id}") if self._idem is not None else None
+            archived_at_ts = (held or {}).get("metadata", {}).get("archived_at_ts")
+            if archived_at_ts is None:
+                return 0
+            cutoff = (datetime.utcnow() - timedelta(days=threshold)).timestamp()
+            if float(archived_at_ts) >= cutoff:
+                return 0
+            self._v2_transact("cold", {}, {f"rehydratable:{chunk_id}": held, f"archived:{chunk_id}": None},
+                              {chunk_id: idem_v2.marker(chunk_id, "rehydratable", [])}, [held["metadata"]])
+            return 1
+        except Exception as e:
+            logger.error(f"Not moving v2 chunk {chunk_id} to rehydratable: {e}")
+            return 0
+
+    @guarded_mutation
+    def _idem_rehydrate(self, original_id: str) -> bool:
+        """Bring an archived or rehydratable v2 chunk back as an active row, embedded under the ACTIVE generation
+        from the full text its KV representation holds (CONTRACT generation sidecars). Raises on failure."""
+        if self._idem is None:
+            raise RuntimeError("v2 rehydration needs a receipt directory")
+        mark = self._idem.marker(original_id)
+        state = mark["state"] if mark else None
+        if state not in idem_v2.KV_STATES:
+            raise ValueError(f"{original_id} is not archived (lineage state {state})")
+        held = self._idem.kv_json(f"{state}:{original_id}")
+        if held is None:
+            raise ValueError(f"{original_id}: {state} representation missing")
+        vector = self._v2_document_vector(held["text"])
+        now = datetime.utcnow()
+        metadata = dict(held["metadata"])
+        metadata.pop("score_multiplier", None)
+        metadata.update(stage="active", last_accessed=now.isoformat(), last_accessed_ts=now.timestamp(),
+                        rehydrated_at=now.isoformat(), rehydrated_at_ts=now.timestamp())
+        self._v2_transact("rehydrate", {original_id: {"text": held["text"], "metadata": metadata, "embedding": vector}},
+                          {f"{state}:{original_id}": None},
+                          {original_id: idem_v2.marker(original_id, "active", [original_id])}, [metadata])
+        return True
 
     @staticmethod
     def _load_archived_metadata(metadata_str: str) -> Dict:
