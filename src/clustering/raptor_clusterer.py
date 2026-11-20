@@ -11,6 +11,12 @@ NASA Rule 10 Compliant: All functions ≤60 LOC
 
 from typing import List, Dict, Any
 from sklearn.mixture import GaussianMixture
+
+# 1A (A-F7): diagonal covariance. A full covariance at 768 dims is 295,296 parameters per component;
+# with tens of samples it is rank-deficient and the BIC is dominated by the parameter penalty, so model
+# selection always returned the smallest k (planted 3 clusters at 768-d: full picks k=2, ARI 0.56;
+# diag picks k=3, ARI 1.0; laneC/work/p1a/probes/probe_batch_gmm.py). Diagonal keeps 768 per component.
+COVARIANCE = "diag"
 from sklearn.metrics import silhouette_score
 import numpy as np
 from loguru import logger
@@ -183,7 +189,7 @@ class RAPTORClusterer:
         gmm = GaussianMixture(
             n_components=n_components,
             random_state=self.random_state,
-            covariance_type="full",
+            covariance_type=COVARIANCE,
         )
         return gmm
 
@@ -231,7 +237,7 @@ class RAPTORClusterer:
                 gmm = GaussianMixture(
                     n_components=k,
                     random_state=self.random_state,
-                    covariance_type="full",
+                    covariance_type=COVARIANCE,
                 )
                 gmm.fit(X)
                 bic = gmm.bic(X)
