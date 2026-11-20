@@ -1,49 +1,50 @@
-"""Tests for the shared MemoryIngestionService."""
-import pytest
-from unittest.mock import MagicMock
-import numpy as np
+"""Tests for the shared MemoryIngestionService (1C: the idempotent write path).
 
+The pre-1C tests asserted the removed pipeline (timestamp chunk ids, one index_chunks call per chunk, a mocked
+vector store). The idempotent store needs real authorities to verify, so these use real Chroma, graph and event
+stores in tmp_path with a fixture embedder; the receipt behaviour itself is in test_1c_idempotent_store.py.
+"""
+from unittest.mock import MagicMock
+
+import pytest
+
+from src.indexing.vector_indexer import VectorIndexer
+from src.services.graph_service import GraphService
 from src.services.memory_ingestion_service import MemoryIngestionService
+from src.stores import idem_v2
+from src.stores.event_log import EventLog
+
+
+class Embedder:
+    def __init__(self):
+        self.calls = []
+
+    def encode(self, texts):
+        self.calls.append(list(texts))
+        return [[0.25, 0.5, float(len(t) % 7 + 1)] for t in texts]
 
 
 @pytest.fixture
-def mock_services():
-    """Create mock service dependencies."""
-    embedder = MagicMock()
-    embedder.encode.return_value = [np.zeros(384)]
-
-    indexer = MagicMock()
-    indexer.index_chunks.return_value = None
-
-    graph_service = MagicMock()
-    graph_service.add_chunk_node.return_value = True
-    graph_service.save_graph.return_value = True
-
+def mock_services(tmp_path, monkeypatch):
+    monkeypatch.setenv("MEMORY_MCP_DATA_DIR", str(tmp_path))
+    monkeypatch.setenv("CHROMA_PERSIST_DIR", str(tmp_path / "chroma"))
     entity_service = MagicMock()
-    entity_service.add_entities_to_graph.return_value = {
-        "entities_added": 3,
-        "relationships_created": 3,
-        "entity_types": ["PERSON", "ORG", "GPE"],
-    }
 
+    def add_entities(cid, text, graph):
+        graph.add_entity_node("david", "PERSON", {"text": "David"})
+        graph.add_relationship(cid, "mentions", "david")
+        return {"entities_added": 1, "relationships_created": 1, "entity_types": ["PERSON"]}
+    entity_service.add_entities_to_graph.side_effect = add_entities
     classifier = MagicMock()
-    classifier.classify.return_value = {
-        "tier": "hot",
-        "decay_score": 1.0,
-        "lifecycle_stage": "active",
-    }
-
-    lifecycle_manager = MagicMock()
-    event_log = MagicMock()
-
+    classifier.classify.return_value = {"tier": "hot", "decay_score": 1.0, "lifecycle_stage": "active"}
     return {
-        "embedder": embedder,
-        "indexer": indexer,
-        "graph_service": graph_service,
+        "embedder": Embedder(),
+        "indexer": VectorIndexer(str(tmp_path / "chroma")),
+        "graph_service": GraphService(str(tmp_path)),
         "entity_service": entity_service,
         "classifier": classifier,
-        "lifecycle_manager": lifecycle_manager,
-        "event_log": event_log,
+        "lifecycle_manager": MagicMock(),
+        "event_log": EventLog(str(tmp_path / "events.db")),
     }
 
 
@@ -54,31 +55,30 @@ def service(mock_services):
 
 def test_ingest_returns_success(service):
     result = service.ingest("Test memory text", {"who": "test"})
-    assert result["success"] is True
+    assert result["success"] is True and result["status"] == "stored"
     assert result["text_length"] == 16
-    assert "chunk_id" in result
-    assert len(result["chunk_id"]) == 32
+    assert result["chunk_id"].startswith("mc2:") and len(result["chunk_id"]) == 68
 
 
-def test_ingest_calls_embedder(service, mock_services):
+def test_ingest_calls_embedder_once_per_note(service, mock_services):
     service.ingest("Hello world", {})
-    mock_services["embedder"].encode.assert_called_once_with(["Hello world"], prompt_name="Document")
+    service.ingest("Hello world", {})  # a verified repeat embeds nothing
+    assert mock_services["embedder"].calls == [["Hello world"]]
 
 
-def test_ingest_calls_indexer_with_chunk_id(service, mock_services):
+def test_ingest_writes_the_planned_row(service, mock_services):
     result = service.ingest("Test text", {})
-    call_args = mock_services["indexer"].index_chunks.call_args
-    chunk = call_args[0][0][0]
-    assert chunk["id"] == result["chunk_id"]
-    assert chunk["text"] == "Test text"
+    got = mock_services["indexer"].collection.get(ids=[result["chunk_id"]], include=["documents", "metadatas"])
+    assert got["documents"] == ["Test text"]
+    assert got["metadatas"][0]["v2_chunk_id"] == result["chunk_id"]
 
 
-def test_ingest_calls_graph_population(service, mock_services):
+def test_ingest_populates_and_saves_the_graph(service, mock_services):
     result = service.ingest("David built GuardSpine", {})
-    mock_services["graph_service"].add_chunk_node.assert_called_once()
+    graph = mock_services["graph_service"].graph
+    assert graph.has_edge(result["chunk_id"], "david")
+    assert (mock_services["graph_service"].data_dir / "graph.json").exists()
     mock_services["entity_service"].add_entities_to_graph.assert_called_once()
-    mock_services["graph_service"].save_graph.assert_called_once()
-    assert result["entities"]["entities_added"] == 3
 
 
 def test_ingest_calls_classifier(service, mock_services):
@@ -87,23 +87,22 @@ def test_ingest_calls_classifier(service, mock_services):
     assert result["lifecycle_tier"] == "hot"
 
 
-def test_ingest_calls_lifecycle_maintenance(service, mock_services):
+def test_ingest_calls_lifecycle_maintenance_after_a_fresh_write_only(service, mock_services):
+    service.ingest("Some text", {})
     service.ingest("Some text", {})
     mock_services["lifecycle_manager"].demote_stale_chunks.assert_called_once()
     mock_services["lifecycle_manager"].archive_demoted_chunks.assert_called_once()
 
 
 def test_ingest_graceful_without_entity_service(mock_services):
-    """Entity extraction failure should not break ingestion."""
     mock_services["entity_service"] = None
     svc = MemoryIngestionService(**mock_services)
     result = svc.ingest("No entities here", {})
     assert result["success"] is True
-    assert result["entities"]["entities_added"] == 0
+    assert mock_services["graph_service"].graph.number_of_nodes() == 0
 
 
 def test_ingest_graceful_without_classifier(mock_services):
-    """Missing classifier defaults to hot tier."""
     mock_services["classifier"] = None
     svc = MemoryIngestionService(**mock_services)
     result = svc.ingest("Unclassified", {})
@@ -111,27 +110,23 @@ def test_ingest_graceful_without_classifier(mock_services):
     assert result["lifecycle_tier"] == "hot"
 
 
-def test_chunk_id_is_deterministic(service):
-    """Same input + timestamp produces same chunk_id."""
-    id1 = MemoryIngestionService._make_chunk_id("text", "http", "2026-01-01T00:00:00")
-    id2 = MemoryIngestionService._make_chunk_id("text", "http", "2026-01-01T00:00:00")
-    assert id1 == id2
+def test_chunk_id_is_deterministic():
+    """Same identity and chunk produce the same id; generated clocks are not part of it."""
+    caller = idem_v2.caller_metadata({"who": "a"}, None)
+    ident = idem_v2.identity("text", caller)
+    assert idem_v2.chunk_ids(ident, ["text"]) == idem_v2.chunk_ids(list(ident), ["text"])
 
 
-def test_chunk_id_differs_for_different_input(service):
-    """Different text produces different chunk_id."""
-    id1 = MemoryIngestionService._make_chunk_id("text1", "http", "2026-01-01T00:00:00")
-    id2 = MemoryIngestionService._make_chunk_id("text2", "http", "2026-01-01T00:00:00")
-    assert id1 != id2
+def test_chunk_id_differs_for_different_input():
+    caller = idem_v2.caller_metadata({"who": "a"}, None)
+    assert (idem_v2.chunk_ids(idem_v2.identity("text1", caller), ["text1"])
+            != idem_v2.chunk_ids(idem_v2.identity("text2", caller), ["text2"]))
 
 
 def test_metadata_has_lifecycle_fields(service):
     """Ingested metadata must include lifecycle fields."""
     result = service.ingest("Test", {})
     meta = result["metadata"]
-    assert "lifecycle_tier" in meta
-    assert "decay_score" in meta
-    assert "stage" in meta
-    assert "last_accessed" in meta
-    assert "access_count" in meta
+    for key in ("lifecycle_tier", "decay_score", "stage", "last_accessed", "last_accessed_ts", "access_count"):
+        assert key in meta
     assert meta["access_count"] == 0
