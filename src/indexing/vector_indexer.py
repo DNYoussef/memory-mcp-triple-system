@@ -15,6 +15,8 @@ import threading
 from loguru import logger
 
 from ..stores import durable_ack
+from . import embedding_pipeline
+from .embedding_pipeline import DOCUMENT, QUERY, CollectionModelMismatchError, EmbeddingContractError
 from tenacity import (
     retry,
     stop_after_attempt,
@@ -68,8 +70,10 @@ def db_retry(func):
     return retry(
         stop=stop_after_attempt(3),
         wait=wait_exponential(multiplier=0.1, max=2),
-        # K5: an unverified write is reported, never replayed
-        retry=retry_if_exception(lambda e: not isinstance(e, durable_ack.Unverified)),
+        # K5: an unverified write is reported, never replayed; 1A: a contract refusal is final
+        retry=retry_if_exception(
+            lambda e: not isinstance(e, (durable_ack.Unverified, EmbeddingContractError))
+        ),
         before_sleep=before_sleep_log(logger, "WARNING"),
         reraise=True,
     )(func)
@@ -141,18 +145,14 @@ class VectorIndexer:
 
         logger.info(f"Initialized ChromaDB at {persist_directory}")
 
-    def create_collection(self, vector_size: int = 384) -> None:
+    def create_collection(self, vector_size: Optional[int] = None) -> None:
         """
         Create collection if it doesn't exist.
 
         Args:
-            vector_size: Embedding dimension (used for validation)
-
-        VEC-004: Embedding dimensions are standardized at 384 (all-MiniLM-L6-v2).
-        All sources must use consistent dimensions for vector operations.
+            vector_size: ignored (kept for callers). 1A: the dimension is read from the loaded model and
+                recorded on the collection at its first write (see _check_record).
         """
-        assert vector_size > 0, "vector_size must be positive"
-
         if self.client is None:
             return
 
@@ -258,9 +258,47 @@ class VectorIndexer:
             logger.error(f"Legacy metadata backfill failed: {e}")
             return -1
 
+    def _check_record(self, pipe, write: bool) -> None:
+        """1A: the collection must be recorded for the loaded model (id, revision, dimension).
+
+        An unrecorded EMPTY collection is stamped at its first write. An unrecorded collection that already
+        holds vectors came from an unknown model (the legacy MiniLM store) and is refused, as is a collection
+        recorded for any other model: re-embed into a new collection instead.
+        """
+        want = pipe.record()
+        meta = dict(self.collection.metadata or {})
+        have = {k: meta.get(k) for k in want}
+        if have == want:
+            return
+        if any(v is not None for v in have.values()):
+            raise CollectionModelMismatchError(
+                f"collection '{self.collection_name}' is recorded for {have}; the loaded model is {want}"
+            )
+        count = self.collection.count()
+        if count:
+            raise CollectionModelMismatchError(
+                f"collection '{self.collection_name}' holds {count} vectors with no embedding record "
+                f"(unknown model); re-embed it into a new collection before use"
+            )
+        if write:
+            # Chroma refuses hnsw:* keys in modify(); the distance settings live in its configuration.
+            keep = {k: v for k, v in meta.items() if not k.startswith("hnsw:")}
+            self.collection.modify(metadata={**keep, **want})
+
+    def check_write(self, embeddings) -> None:
+        """1A: refuse document vectors not produced here by the pinned model, or a mismatched collection."""
+        pipe = embedding_pipeline.check_vectors(embeddings, DOCUMENT)
+        self._check_record(pipe, write=True)
+
+    def check_query(self, query_embedding) -> None:
+        """1A: refuse a query vector not produced here by the pinned model, or a mismatched collection."""
+        pipe = embedding_pipeline.check_vectors([query_embedding], QUERY)
+        self._check_record(pipe, write=False)
+
     def _verified_add(self, ids, embeddings, documents, metadatas) -> Dict[str, str]:
         """K5: add, then confirm from a fresh read that exactly these rows are in the store.
         Returns {id: digest of the row as read back}; raises durable_ack.Unverified otherwise."""
+        self.check_write(embeddings)
         before = durable_ack.present_rows(self, ids)
         self.collection.add(
             ids=ids, embeddings=embeddings, documents=documents, metadatas=metadatas
@@ -572,6 +610,8 @@ class VectorIndexer:
         if self.collection is None:
             logger.warning("ChromaDB unavailable -- skipping update_chunks")
             return False
+        if embeddings is not None and ids:
+            self.check_write(embeddings)  # 1A: raised to the caller, never swallowed below
 
         try:
             if not ids:
@@ -626,6 +666,7 @@ class VectorIndexer:
 
         if self.collection is None:
             return []
+        self.check_query(query_embedding)
 
         # Query ChromaDB with optional metadata filtering
         query_params = {"query_embeddings": [query_embedding], "n_results": top_k}

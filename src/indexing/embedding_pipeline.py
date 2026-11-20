@@ -1,80 +1,259 @@
 """
-Embedding Pipeline -- auto-selects API or local model.
+Embedding pipeline: ONE pinned model per worker process (laneC plan step 1A).
 
-Set EMBEDDING_MODE=api to use OpenAI/LiteLLM API embeddings (no local model).
-Set EMBEDDING_MODE=local (default) to use sentence-transformers locally.
+The pin is part of the release, not a setting: google/embeddinggemma-2 at one commit, float32, on CUDA, loaded
+from the local Hugging Face cache only (no network). Config may restate the pin; any other model id, revision or
+device is refused with a named error. Every consumer gets the same instance from get_embedder().
 
-API mode saves ~500MB Docker image and ~256MB RAM.
+Batch size 1 by default: a vector then depends only on its text and prompt, so every path returns the
+identical vector (measured: the same text inside a padded batch drifts by up to 8.9e-8).
+
+Prompts (from the model's config_sentence_transformers.json): QUERY for search queries, DOCUMENT for anything
+stored or compared as a document. Every encode names its prompt.
+
+Provenance: every vector this pipeline returns is remembered (digest of its float32 bytes -> prompt). The vector
+store refuses to write a vector this process did not produce, one made with another prompt, one of another width,
+or onto a collection recorded for another model (see check_vectors, record).
 """
 
+import hashlib
 import os
-from typing import List
+import sys
+import threading
+from collections import OrderedDict
+from typing import Any, Dict, List, Optional
+
 import numpy as np
 from loguru import logger
 
-EMBEDDING_MODE = os.environ.get("EMBEDDING_MODE", "local")
+PIN_MODEL = "google/embeddinggemma-2"
+PIN_REVISION = "f9972ac22e696a105c482202646979e33e4b5a1e"
+QUERY = "SearchQuery"
+DOCUMENT = "Document"
+PROMPTS = (QUERY, DOCUMENT)
+# ponytail: bounded provenance ledger; a caller that encodes more than this before writing gets a refusal
+ISSUED_CAP = 65536
+
+# The worker never contacts the Hugging Face Hub: models load from the local cache only. local_files_only
+# alone is not enough (huggingface_hub 2.x also fetches an agent registry unless offline), so offline mode
+# is forced here, before huggingface_hub reads its constants, and flipped if it was imported already.
+os.environ["HF_HUB_OFFLINE"] = "1"
+os.environ["TRANSFORMERS_OFFLINE"] = "1"
+if "huggingface_hub.constants" in sys.modules:
+    sys.modules["huggingface_hub.constants"].HF_HUB_OFFLINE = True
+
+
+class EmbeddingContractError(RuntimeError):
+    """Base of every refusal raised by the pinned-embedder contract."""
+
+
+class EmbedderAlreadyLoadedError(EmbeddingContractError):
+    """A second model instance was requested in a process that already holds one."""
+
+
+class EmbeddingModelMismatchError(EmbeddingContractError):
+    """Model id, revision or mode differs from the pin, or the pinned model is not in the local cache."""
+
+
+class EmbeddingDeviceError(EmbeddingContractError):
+    """The model would not run in float32 on CUDA (no CPU fallback)."""
+
+
+class EmbeddingDimensionError(EmbeddingContractError):
+    """A vector's width differs from the loaded model's dimension, or it is not finite."""
+
+
+class EmbeddingProvenanceError(EmbeddingContractError):
+    """A vector was not produced by the pinned model in this process, or with another prompt."""
+
+
+class CollectionModelMismatchError(EmbeddingContractError):
+    """A collection is recorded for another model, or holds vectors with no record."""
+
+
+def _digest(vector) -> bytes:
+    return hashlib.sha1(np.ascontiguousarray(vector, dtype=np.float32).tobytes()).digest()
 
 
 class EmbeddingPipeline:
-    """Generates embeddings -- API or local, same interface."""
+    """The pinned sentence-transformers model. Construct it through get_embedder()."""
 
-    def __init__(self, model_name: str = "all-MiniLM-L6-v2"):
-        if len(model_name) == 0:
-            raise ValueError("Model name cannot be empty")
+    _claimed = False
+    _claim_lock = threading.Lock()
 
+    def __init__(
+        self,
+        model_name: str = PIN_MODEL,
+        revision: str = PIN_REVISION,
+        device: str = "cuda",
+        batch_size: int = 1,
+        max_seq_length: int = 2048,
+        cache_folder: Optional[str] = None,
+    ):
+        if os.environ.get("EMBEDDING_MODE", "local") != "local":
+            raise EmbeddingModelMismatchError(
+                "EMBEDDING_MODE must be 'local': the worker runs one pinned local model, no API embedder"
+            )
+        if model_name != PIN_MODEL or revision != PIN_REVISION:
+            raise EmbeddingModelMismatchError(
+                f"embedding model {model_name}@{revision} is not the pin {PIN_MODEL}@{PIN_REVISION}"
+            )
+        if device != "cuda":
+            raise EmbeddingDeviceError(f"embedding device {device!r} refused: the pinned model runs on cuda only")
+        if not isinstance(batch_size, int) or batch_size <= 0:
+            raise ValueError("batch_size must be a positive integer")
+        if not isinstance(max_seq_length, int) or max_seq_length <= 0:
+            raise ValueError("max_seq_length must be a positive integer")
+        with EmbeddingPipeline._claim_lock:
+            if EmbeddingPipeline._claimed:
+                raise EmbedderAlreadyLoadedError(
+                    "this process already holds the embedding model; use get_embedder()"
+                )
+            EmbeddingPipeline._claimed = True
+        try:
+            self._load(model_name, revision, cache_folder)
+        except BaseException:
+            EmbeddingPipeline._claimed = False
+            raise
+        # The tokenizer has no length limit; cap it so one long text cannot exhaust GPU memory.
+        self.model.max_seq_length = max_seq_length
         self.model_name = model_name
-        self._api_mode = EMBEDDING_MODE == "api"
+        self.revision = revision
+        self.batch_size = batch_size
+        self.max_seq_length = max_seq_length
+        self._issued: "OrderedDict[bytes, str]" = OrderedDict()
+        self._issued_lock = threading.Lock()
+        logger.info(f"Embedding model {model_name}@{revision[:12]} on cuda float32, dim={self.embedding_dim}")
 
-        if self._api_mode:
-            from .embedding_pipeline_api import EmbeddingPipelineAPI
+    def _load(self, model_name: str, revision: str, cache_folder: Optional[str]) -> None:
+        import torch
+        from sentence_transformers import SentenceTransformer
 
-            api_model = os.environ.get("EMBEDDING_API_MODEL", "text-embedding-3-small")
-            api_dim = int(os.environ.get("EMBEDDING_API_DIMENSIONS", "384"))
-            self._delegate = EmbeddingPipelineAPI(
-                model_name=api_model,
-                dimensions=api_dim,
+        if not torch.cuda.is_available():
+            raise EmbeddingDeviceError("CUDA is not available; the pinned model has no CPU fallback")
+        try:
+            self.model = SentenceTransformer(
+                model_name,
+                revision=revision,
+                device="cuda",
+                local_files_only=True,
+                cache_folder=cache_folder,
+                model_kwargs={"torch_dtype": torch.float32},
             )
-            self.embedding_dim = api_dim
-            logger.info(f"Embedding mode: API ({api_model}, dim={api_dim})")
-        else:
-            from sentence_transformers import SentenceTransformer
+        except OSError as e:
+            raise EmbeddingModelMismatchError(
+                f"pinned model {model_name}@{revision} could not be loaded from the local cache: {e}"
+            ) from e
+        param = next(self.model.parameters())
+        if param.device.type != "cuda" or param.dtype != torch.float32:
+            raise EmbeddingDeviceError(f"model loaded on {param.device} as {param.dtype}, need cuda float32")
+        missing = [p for p in PROMPTS if p not in (self.model.prompts or {})]
+        if missing:
+            raise EmbeddingModelMismatchError(f"model has no prompt(s) {missing}")
+        self.embedding_dim = int(self.model.get_sentence_embedding_dimension())
 
-            self.model = SentenceTransformer(model_name)
-            self.embedding_dim = self.model.get_sentence_embedding_dimension()
-            self._delegate = None
-            logger.info(
-                f"Embedding mode: local ({model_name}, dim={self.embedding_dim})"
-            )
+    def record(self) -> Dict[str, Any]:
+        """What a collection built by this model must carry in its metadata."""
+        return {
+            "embedding_model": self.model_name,
+            "embedding_revision": self.revision,
+            "embedding_dim": self.embedding_dim,
+        }
 
-    def encode(self, texts: List[str]) -> np.ndarray:
-        """Generate embeddings for texts."""
+    def encode(self, texts: List[str], *, prompt_name: str) -> np.ndarray:
+        """Embed texts with the named prompt; float32, one row per text (the model's own Normalize layer
+        makes them unit length; normalizing again would move the vector by about 3e-8)."""
+        if prompt_name not in PROMPTS:
+            raise ValueError(f"prompt_name must be one of {PROMPTS}, got {prompt_name!r}")
         if len(texts) == 0:
             raise ValueError("Cannot encode empty list")
-        if not all(len(t) > 0 for t in texts):
+        if not all(isinstance(t, str) and len(t) > 0 for t in texts):
             raise ValueError("Texts cannot be empty")
-
-        if self._delegate:
-            return self._delegate.encode(texts)
-
-        embeddings = self.model.encode(
-            texts,
-            show_progress_bar=len(texts) > 10,
+        vectors = self.model.encode(
+            list(texts),
+            prompt_name=prompt_name,
+            batch_size=self.batch_size,
             convert_to_numpy=True,
-        )
-        logger.debug(f"Encoded {len(texts)} texts")
-        return embeddings
+            show_progress_bar=False,
+        ).astype(np.float32)
+        if vectors.shape != (len(texts), self.embedding_dim) or not np.isfinite(vectors).all():
+            raise EmbeddingDimensionError(f"model returned {vectors.shape} or non-finite values")
+        with self._issued_lock:
+            for v in vectors:
+                key = _digest(v)
+                self._issued[key] = prompt_name
+                self._issued.move_to_end(key)
+            while len(self._issued) > ISSUED_CAP:
+                self._issued.popitem(last=False)
+        return vectors
 
-    def encode_batch(self, texts: List[str]) -> np.ndarray:
+    def encode_batch(self, texts: List[str], *, prompt_name: str) -> np.ndarray:
         """Batch alias for encode."""
-        return self.encode(texts)
+        return self.encode(texts, prompt_name=prompt_name)
 
-    def encode_single(self, text: str) -> np.ndarray:
-        """Generate embedding for single text."""
-        if len(text) == 0:
+    def encode_single(self, text: str, *, prompt_name: str) -> np.ndarray:
+        """Embed one text; the same call as encode([text])."""
+        if not isinstance(text, str) or len(text) == 0:
             raise ValueError("Text cannot be empty")
+        return self.encode([text], prompt_name=prompt_name)[0]
 
-        if self._delegate:
-            return self._delegate.encode_single(text)
+    def issued_prompt(self, vector) -> Optional[str]:
+        with self._issued_lock:
+            return self._issued.get(_digest(vector))
 
-        embedding = self.model.encode(text, convert_to_numpy=True)
-        return embedding
+
+_shared: Optional[EmbeddingPipeline] = None
+_shared_lock = threading.Lock()
+
+
+def _settings(config: Optional[Dict[str, Any]]) -> Dict[str, Any]:
+    emb = (config or {}).get("embeddings", {}) or {}
+    return {
+        "model_name": emb.get("model", PIN_MODEL),
+        "revision": emb.get("revision", PIN_REVISION),
+        "device": emb.get("device", "cuda"),
+        "batch_size": emb.get("batch_size", 1),
+        "max_seq_length": emb.get("max_seq_length", 2048),
+        "cache_folder": os.environ.get("MEMORY_MCP_HF_CACHE") or emb.get("cache_dir"),
+    }
+
+
+def get_embedder(config: Optional[Dict[str, Any]] = None) -> EmbeddingPipeline:
+    """The process's one embedding model, loaded on first use. A config that disagrees with it is refused."""
+    global _shared
+    want = _settings(config)
+    with _shared_lock:
+        if _shared is None:
+            _shared = EmbeddingPipeline(**want)
+            return _shared
+    if config is not None:
+        have = {"model_name": _shared.model_name, "revision": _shared.revision, "device": "cuda",
+                "batch_size": _shared.batch_size, "max_seq_length": _shared.max_seq_length}
+        diff = {k: (want[k], v) for k, v in have.items() if want[k] != v}
+        if diff:
+            raise EmbeddingModelMismatchError(f"config disagrees with the loaded embedder: {diff}")
+    return _shared
+
+
+def loaded_embedder() -> Optional[EmbeddingPipeline]:
+    """The shared embedder if it is loaded, without loading it."""
+    return _shared
+
+
+def check_vectors(vectors, prompt_name: str) -> EmbeddingPipeline:
+    """Refuse any vector the pinned model did not produce in this process with prompt_name."""
+    pipe = _shared
+    if pipe is None:
+        raise EmbeddingProvenanceError("no pinned embedder is loaded in this process; the vector has no provenance")
+    for v in vectors:
+        a = np.asarray(v, dtype=np.float32)
+        if a.ndim != 1 or a.shape[0] != pipe.embedding_dim:
+            raise EmbeddingDimensionError(f"vector of shape {a.shape}; the model's dimension is {pipe.embedding_dim}")
+        made_with = pipe.issued_prompt(a)
+        if made_with is None:
+            raise EmbeddingProvenanceError(
+                f"vector was not produced by {pipe.model_name}@{pipe.revision[:12]} in this process"
+            )
+        if made_with != prompt_name:
+            raise EmbeddingProvenanceError(f"vector was made with prompt {made_with}, this write needs {prompt_name}")
+    return pipe

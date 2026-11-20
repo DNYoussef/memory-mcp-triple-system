@@ -10,6 +10,7 @@ BAY-002/BAY-005: Includes feedback loop to update graph edges from Bayesian post
 from typing import List, Dict, Any, Optional
 import re
 from loguru import logger
+from ..indexing.embedding_pipeline import QUERY
 from ..services.entity_service import load_spacy_model
 
 
@@ -46,7 +47,7 @@ class TierQueryMixin:
 
         try:
             # Generate query embedding
-            query_embedding = self.embedding_pipeline.encode([query])[0]
+            query_embedding = self.embedding_pipeline.encode([query], prompt_name=QUERY)[0]
 
             # Search vector index
             raw_results = self.vector_indexer.search_similar(

@@ -63,13 +63,13 @@ class SemanticChunker:
 
     @property
     def embedding_pipeline(self) -> Optional[Any]:
-        """Lazy load embedding pipeline for semantic similarity."""
+        """The process's shared embedder, for semantic similarity (never a second model)."""
         if self._embedding_pipeline is None and self._use_semantic:
             try:
-                from ..indexing.embedding_pipeline import EmbeddingPipeline
+                from ..indexing.embedding_pipeline import get_embedder
 
-                self._embedding_pipeline = EmbeddingPipeline()
-                logger.info("EmbeddingPipeline loaded for semantic chunking")
+                self._embedding_pipeline = get_embedder()
+                logger.info("Shared embedder attached for semantic chunking")
             except Exception as e:
                 logger.warning(f"Could not load EmbeddingPipeline: {e}")
                 self._use_semantic = False
@@ -174,7 +174,9 @@ class SemanticChunker:
 
         try:
             # Get embeddings for all sentences
-            embeddings = self.embedding_pipeline.encode(sentences)
+            from ..indexing.embedding_pipeline import DOCUMENT
+
+            embeddings = self.embedding_pipeline.encode(sentences, prompt_name=DOCUMENT)
 
             # Compute cosine similarity between adjacent sentences
             similarities = []

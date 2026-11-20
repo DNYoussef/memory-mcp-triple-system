@@ -24,6 +24,7 @@ from typing import Any, Dict, List
 from loguru import logger
 
 from ..stores import durable_ack
+from ..indexing.embedding_pipeline import DOCUMENT
 
 
 class MemoryIngestionService:
@@ -227,7 +228,7 @@ class MemoryIngestionService:
 
     def _encode_single_chunk(self, text: str) -> List[float]:
         """Encode one chunk and normalize common ndarray/list return shapes."""
-        embeddings = self._embedder.encode([text])
+        embeddings = self._embedder.encode([text], prompt_name=DOCUMENT)
         if hasattr(embeddings, "tolist"):
             values = embeddings.tolist()
             return values[0] if values and isinstance(values[0], list) else values

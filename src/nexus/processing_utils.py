@@ -11,6 +11,7 @@ from typing import List, Dict, Any
 from enum import Enum
 import numpy as np
 from loguru import logger
+from ..indexing.embedding_pipeline import DOCUMENT
 
 
 class LostInMiddleMitigation(Enum):
@@ -155,8 +156,8 @@ class ProcessingUtilsMixin:
         # Use embeddings for accurate cosine similarity
         if self.embedding_pipeline is not None:
             try:
-                emb1 = self.embedding_pipeline.encode_single(text1)
-                emb2 = self.embedding_pipeline.encode_single(text2)
+                emb1 = self.embedding_pipeline.encode_single(text1, prompt_name=DOCUMENT)
+                emb2 = self.embedding_pipeline.encode_single(text2, prompt_name=DOCUMENT)
 
                 # Actual cosine similarity: dot(a,b) / (|a| * |b|)
                 dot_product = np.dot(emb1, emb2)

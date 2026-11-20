@@ -41,6 +41,7 @@ from loguru import logger  # noqa: E402
 # Import Memory MCP components
 from src.indexing.vector_indexer import VectorIndexer, resolve_persist_dir  # noqa: E402
 from src.indexing.embedding_pipeline import EmbeddingPipeline  # noqa: E402
+from src.indexing.embedding_pipeline import get_embedder as _shared_embedder  # noqa: E402
 from src.modes.mode_detector import ModeDetector  # noqa: E402
 from src.routing.query_router import QueryRouter  # noqa: E402
 from src.routing.unified_router import UnifiedRetrievalRouter  # noqa: E402
@@ -171,7 +172,6 @@ app.add_middleware(
 
 # Initialize services lazily
 _indexer: Optional[VectorIndexer] = None
-_embedder: Optional[EmbeddingPipeline] = None
 _mode_detector: Optional[ModeDetector] = None
 _router: Optional[QueryRouter] = None
 _graph_service: Optional[GraphService] = None
@@ -188,7 +188,6 @@ _classifier: Optional[Any] = None  # HotColdClassifier (lazy import)
 _ingestion_service: Optional[Any] = None  # MemoryIngestionService (lazy import)
 
 _indexer_lock = threading.Lock()
-_embedder_lock = threading.Lock()
 _mode_detector_lock = threading.Lock()
 _router_lock = threading.Lock()
 _graph_service_lock = threading.Lock()
@@ -317,13 +316,8 @@ def get_indexer() -> VectorIndexer:
 
 
 def get_embedder() -> EmbeddingPipeline:
-    """Lazy initialize EmbeddingPipeline."""
-    global _embedder
-    if _embedder is None:
-        with _embedder_lock:
-            if _embedder is None:
-                _embedder = EmbeddingPipeline()
-    return _embedder
+    """The process's shared pinned embedder (the same instance the stdio stack uses)."""
+    return _shared_embedder(load_config())
 
 
 def get_mode_detector() -> ModeDetector:

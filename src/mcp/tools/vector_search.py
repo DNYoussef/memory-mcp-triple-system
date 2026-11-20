@@ -9,7 +9,7 @@ from typing import List, Dict, Any
 from loguru import logger
 
 from ...chunking.semantic_chunker import SemanticChunker
-from ...indexing.embedding_pipeline import EmbeddingPipeline
+from ...indexing.embedding_pipeline import QUERY, EmbeddingPipeline, get_embedder
 from ...indexing.vector_indexer import VectorIndexer, resolve_persist_dir
 
 
@@ -67,14 +67,9 @@ class VectorSearchTool:
 
     @property
     def embedder(self) -> EmbeddingPipeline:
-        """Lazy load embedding pipeline."""
+        """The process's shared pinned embedder; the config must restate the pin (no name stripping)."""
         if self._embedder is None:
-            embedding_config = self.config.get("embeddings", {})
-            model = embedding_config.get("model", "all-MiniLM-L6-v2")
-            # Extract model name if full path provided
-            if "/" in model:
-                model = model.split("/")[-1]
-            self._embedder = EmbeddingPipeline(model_name=model)
+            self._embedder = get_embedder(self.config)
         return self._embedder
 
     @property
@@ -114,7 +109,7 @@ class VectorSearchTool:
         # Check embeddings
         try:
             # Test with probe text
-            _ = self.embedder.encode_single("test")
+            _ = self.embedder.encode_single("test", prompt_name=QUERY)
             services["embeddings"] = "available"
         except Exception as e:
             logger.warning(f"Embeddings unavailable: {e}")
@@ -138,9 +133,10 @@ class VectorSearchTool:
         logger.info(f"Vector search: '{query}' (limit={limit})")
 
         # Generate query embedding
-        query_embedding = self.embedder.encode_single(query)
+        query_embedding = self.embedder.encode_single(query, prompt_name=QUERY)
 
-        # Search ChromaDB
+        # Search ChromaDB (1A: the collection must be recorded for this model)
+        self.indexer.check_query(query_embedding)
         search_results = self.indexer.collection.query(
             query_embeddings=[query_embedding.tolist()], n_results=limit
         )

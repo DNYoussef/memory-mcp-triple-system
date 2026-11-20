@@ -174,7 +174,9 @@ class VaultSyncService:
             # (sentence-transformers) or a list of lists (e.g. qwen3vl / mocks);
             # normalize so index_chunks always receives List[List[float]].
             texts = [c["text"] for c in chunks]
-            embeddings = self.embedder.encode(texts)
+            from ..indexing.embedding_pipeline import DOCUMENT
+
+            embeddings = self.embedder.encode(texts, prompt_name=DOCUMENT)
             if hasattr(embeddings, "tolist"):
                 embeddings = embeddings.tolist()
             # Every planned chunk goes to the indexer. The ids are stable, so a retry of the same file

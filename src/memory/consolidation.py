@@ -119,19 +119,17 @@ class ConsolidationMixin:
     ):
         """Merge two similar chunks."""
         merged_text, merged_metadata = self._merge_chunks(doc1, doc2, meta1, meta2)
-        merged_embedding = None
-        if hasattr(self, "_embed_text"):
-            merged_embedding = self._embed_text(merged_text)
+        # 1A: the merged text always gets its own vector from the shared embedder, checked before the write
+        merged_embedding = self._embed_text(merged_text)
+        self.vector_indexer.check_write([merged_embedding])
 
         # Update first chunk
-        update_args = {
-            "ids": [id1],
-            "documents": [merged_text],
-            "metadatas": [merged_metadata],
-        }
-        if merged_embedding is not None:
-            update_args["embeddings"] = [merged_embedding]
-        self.vector_indexer.collection.update(**update_args)
+        self.vector_indexer.collection.update(
+            ids=[id1],
+            documents=[merged_text],
+            metadatas=[merged_metadata],
+            embeddings=[merged_embedding],
+        )
         # K5: the second row is deleted only after the merged row reads back exactly
         problem = durable_ack.update_problem(
             self.vector_indexer, [id1], documents=[merged_text], metadatas=[merged_metadata]

@@ -27,6 +27,7 @@ from .graph_node_manager import GraphNodeManager
 from .graph_edge_manager import GraphEdgeManager
 from .graph_query_service import GraphQueryService
 from .graph_persistence import GraphPersistence
+from ..indexing.embedding_pipeline import DOCUMENT
 
 
 class GraphService:
@@ -317,7 +318,7 @@ class GraphService:
             return 0
 
         ids, texts = zip(*filtered)
-        embeddings = embedder.encode([entity_text] + list(texts))
+        embeddings = embedder.encode([entity_text] + list(texts), prompt_name=DOCUMENT)
         base = embeddings[0]
         scores = self._cosine_similarity(base, embeddings[1:])
         ranked = sorted(zip(ids, scores), key=lambda item: item[1], reverse=True)

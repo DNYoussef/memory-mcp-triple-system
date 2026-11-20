@@ -27,6 +27,7 @@ from .stage_transitions import StageTransitionsMixin
 from .consolidation import ConsolidationMixin
 from ._mutation_lock import guarded_mutation
 from ..stores import durable_ack
+from ..indexing.embedding_pipeline import DOCUMENT
 
 # Archival keeps ONLY the summary (the chunk is deleted from the vector store),
 # so this budget is the bound on irreversible loss. A document within budget is
@@ -117,7 +118,7 @@ class MemoryLifecycleManager(StageTransitionsMixin, ConsolidationMixin):
         re-index in vector store → promote to active
 
         Args:
-            query_embedding: Fallback embedding if document re-embedding is unavailable
+            query_embedding: unused since 1A (a query vector is never stored as a document's); kept for callers
             chunk_id: Chunk ID to rekindle
 
         Returns:
@@ -238,7 +239,7 @@ class MemoryLifecycleManager(StageTransitionsMixin, ConsolidationMixin):
             }
         )
 
-        embedding = self._embed_text(full_text, fallback_embedding=query_embedding)
+        embedding = self._embed_text(full_text)
 
         self.vector_indexer.index_chunks(
             chunks=[
@@ -281,21 +282,17 @@ class MemoryLifecycleManager(StageTransitionsMixin, ConsolidationMixin):
             except (ValueError, SyntaxError):
                 return {}
 
-    def _embed_text(
-        self, text: str, fallback_embedding: Optional[List[float]] = None
-    ) -> Optional[List[float]]:
-        """Embed document text, falling back only when no embedder is available."""
-        if self.embedding_pipeline is not None:
-            try:
-                if hasattr(self.embedding_pipeline, "encode_single"):
-                    return self._embedding_to_list(
-                        self.embedding_pipeline.encode_single(text)
-                    )
-                embeddings = self.embedding_pipeline.encode([text])
-                return self._embedding_to_list(embeddings[0])
-            except Exception as e:
-                logger.warning(f"Document re-embedding failed, using fallback: {e}")
-        return self._embedding_to_list(fallback_embedding)
+    def _embed_text(self, text: str) -> List[float]:
+        """Embed document text with the shared embedder (Document prompt).
+
+        1A: no fallback. The old fallback stored the QUERY vector as the document's vector, and a failed
+        merge embedding left the old vector under new text; both are now errors the caller sees.
+        """
+        if self.embedding_pipeline is None:
+            raise RuntimeError("no embedder: a document cannot be (re)embedded")
+        return self._embedding_to_list(
+            self.embedding_pipeline.encode_single(text, prompt_name=DOCUMENT)
+        )
 
     @staticmethod
     def _embedding_to_list(embedding: Any) -> Optional[List[float]]:

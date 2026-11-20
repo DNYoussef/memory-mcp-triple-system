@@ -21,6 +21,7 @@ from loguru import logger
 # Import mixins for modular architecture (ISS-004 fix)
 from .tier_queries import TierQueryMixin
 from .processing_utils import ProcessingUtilsMixin, LostInMiddleMitigation
+from ..indexing.embedding_pipeline import DOCUMENT
 
 
 class NexusProcessor(TierQueryMixin, ProcessingUtilsMixin):
@@ -545,7 +546,7 @@ class NexusProcessor(TierQueryMixin, ProcessingUtilsMixin):
         if self.embedding_pipeline is None:
             return None
         try:
-            return self.embedding_pipeline.encode(texts)
+            return self.embedding_pipeline.encode(texts, prompt_name=DOCUMENT)
         except Exception as e:
             logger.warning(f"Batch encoding failed: {e}")
             return None

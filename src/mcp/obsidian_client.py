@@ -38,9 +38,9 @@ def _get_chunker():
 def _get_embedder():
     global _EMBEDDER
     if _EMBEDDER is None:
-        from ..indexing.embedding_pipeline import EmbeddingPipeline
+        from ..indexing.embedding_pipeline import get_embedder
 
-        _EMBEDDER = EmbeddingPipeline()
+        _EMBEDDER = get_embedder()
     return _EMBEDDER
 
 
@@ -106,11 +106,9 @@ class ObsidianMCPClient:
 
     @property
     def embedder(self):
-        """Lazy load EmbeddingPipeline."""
+        """The process's shared embedder."""
         if self._embedder is None:
-            from ..indexing.embedding_pipeline import EmbeddingPipeline
-
-            self._embedder = EmbeddingPipeline()
+            self._embedder = _get_embedder()
         return self._embedder
 
     @property
@@ -207,7 +205,9 @@ class ObsidianMCPClient:
                 chunk["metadata"] = {**metadata, **chunk.get("metadata", {})}
 
             texts = [c["text"] for c in chunks]
-            embeddings = embedder.encode(texts)
+            from ..indexing.embedding_pipeline import DOCUMENT
+
+            embeddings = embedder.encode(texts, prompt_name=DOCUMENT)
             if hasattr(embeddings, "tolist"):
                 embeddings = embeddings.tolist()
             indexer.index_chunks(chunks, embeddings)

@@ -45,10 +45,13 @@ mcp:
       # Tracking: See docs/MECE-CONSOLIDATED-ISSUES.md ISS-035
 
 embeddings:
-  model: sentence-transformers/all-MiniLM-L6-v2
-  dimension: 384
-  batch_size: 32
-  device: cpu  # cpu or cuda
+  # The pin lives in src/indexing/embedding_pipeline.py (PIN_MODEL, PIN_REVISION); these must restate it or the
+  # worker refuses to start embedding. The dimension is read from the model and recorded on each collection.
+  model: google/embeddinggemma-2
+  revision: f9972ac22e696a105c482202646979e33e4b5a1e
+  device: cuda  # no CPU fallback
+  batch_size: 1  # 1 = a vector depends only on its text and prompt (identical on every path)
+  max_seq_length: 2048  # tokens; the tokenizer itself has no limit
 
 chunking:
   strategy: max_min_semantic  # semantic, fixed_size, sentence
