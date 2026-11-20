@@ -72,13 +72,14 @@ _connascence_bridge = None
 
 
 def _get_data_dir(config: Dict[str, Any]) -> Path:
-    """Resolve data directory with environment taking precedence."""
-    value = (
-        os.getenv("MEMORY_MCP_DATA_DIR")
-        or config.get("storage", {}).get("data_dir")
-        or "/data"
-    )
-    return Path(value)
+    """Resolve data directory with environment taking precedence.
+
+    1C: the one data root (durable_ack.resolve_data_root): MEMORY_MCP_DATA_DIR, else the parent of a legacy
+    CHROMA_PERSIST_DIR, so graph, KV and events sit beside Chroma and the receipts; disagreeing variables are
+    refused. Config and /data remain the fallbacks."""
+    from ..stores.durable_ack import resolve_data_root
+
+    return resolve_data_root(config.get("storage", {}).get("data_dir") or "/data")
 
 
 def get_tagger():

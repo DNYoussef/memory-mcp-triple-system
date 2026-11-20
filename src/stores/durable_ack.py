@@ -255,11 +255,35 @@ def record_path(data_dir) -> Path:
     return Path(data_dir) / RECORD_FILE
 
 
-def _data_dir(indexer) -> Optional[Path]:
+def resolve_data_root(default: str = "/data") -> Path:
+    """THE data directory (1C, CONTRACT data-dir rule): Chroma (<root>/chroma), graph, KV, events, the v2 receipts
+    and this outcome record all live under it. MEMORY_MCP_DATA_DIR names it; a legacy CHROMA_PERSIST_DIR alone
+    names <root>/chroma. When both are set they must agree: ValueError, before anything is written."""
+    data, chroma = os.getenv("MEMORY_MCP_DATA_DIR"), os.getenv("CHROMA_PERSIST_DIR")
+    if data and chroma and Path(chroma).resolve() != (Path(data) / "chroma").resolve():
+        raise ValueError(f"CHROMA_PERSIST_DIR={chroma} is not MEMORY_MCP_DATA_DIR/chroma "
+                         f"(MEMORY_MCP_DATA_DIR={data}); set one data directory")
+    if data:
+        return Path(data)
+    return Path(chroma).parent if chroma else Path(default)
+
+
+def data_root(indexer) -> Optional[Path]:
+    """The data directory of an injected vector store: the parent of its Chroma folder. None for a test double.
+    An environment that names another data directory is a conflict: ValueError, before anything is written."""
     persist = _real_path(getattr(indexer, "persist_directory", None))
     if persist is None:
         return None
-    return Path(os.getenv("MEMORY_MCP_DATA_DIR") or persist.parent)
+    root = persist.parent
+    data, chroma = os.getenv("MEMORY_MCP_DATA_DIR"), os.getenv("CHROMA_PERSIST_DIR")
+    if (data and Path(data).resolve() != root.resolve()) or (chroma and Path(chroma).resolve() != persist.resolve()):
+        raise ValueError(f"the vector store at {persist} is outside the configured data directory "
+                         f"(MEMORY_MCP_DATA_DIR={data}, CHROMA_PERSIST_DIR={chroma})")
+    return root
+
+
+def _data_dir(indexer) -> Optional[Path]:
+    return data_root(indexer)
 
 
 def record_load(data_dir) -> Dict[str, Any]:
@@ -424,7 +448,10 @@ def outcome(record: Dict[str, Any], chroma_db, collection: str, graph_file) -> s
 def worker_outcome(indexer, graph_service) -> str:
     """Worker, on a failed write while still alive: the partition of this call's planned chunks.
     Empty when nothing was planned. Never raises."""
-    data_dir = _data_dir(indexer)
+    try:
+        data_dir = _data_dir(indexer)
+    except ValueError:
+        return UNEVALUATED
     if data_dir is None:
         return ""
     record = record_load(data_dir)

@@ -36,10 +36,18 @@ class TestResolvePersistDir(unittest.TestCase):
         os.environ["MEMORY_MCP_DATA_DIR"] = "/from/data"
         self.assertEqual(resolve_persist_dir("/explicit"), "/explicit")
 
-    def test_chroma_env_beats_data_dir(self):
+    def test_disagreeing_chroma_and_data_dir_are_refused(self):
+        # 1C (oracle-v2 CONTRACT data-dir rule): Chroma, receipts and the K5 record come from ONE data root.
+        # This test used to assert that CHROMA_PERSIST_DIR silently won over a different MEMORY_MCP_DATA_DIR.
         os.environ["CHROMA_PERSIST_DIR"] = "/from/env"
         os.environ["MEMORY_MCP_DATA_DIR"] = "/from/data"
-        self.assertEqual(resolve_persist_dir(), "/from/env")
+        with self.assertRaises(ValueError):
+            resolve_persist_dir()
+
+    def test_chroma_env_used_when_it_agrees_with_data_dir(self):
+        os.environ["MEMORY_MCP_DATA_DIR"] = os.path.join("tmpdata", "store")
+        os.environ["CHROMA_PERSIST_DIR"] = os.path.join("tmpdata", "store", "chroma")
+        self.assertEqual(resolve_persist_dir(), os.path.join("tmpdata", "store", "chroma"))
 
     def test_memory_data_dir_used_when_no_chroma_env(self):
         # This is the bug: MEMORY_MCP_DATA_DIR was ignored on the direct path.

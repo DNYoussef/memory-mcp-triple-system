@@ -43,10 +43,13 @@ def resolve_persist_dir(
     Closes the silent wrong-store footgun: callers that pass no directory used
     to land on the hardcoded /data/chroma even when MEMORY_MCP_DATA_DIR pointed
     elsewhere. The /data/chroma fallback (Railway volume) is preserved when
-    nothing is set.
+    nothing is set. 1C: both variables set and naming different data directories
+    is refused (durable_ack.resolve_data_root), so Chroma, receipts and the
+    outcome record can never land under two roots.
     """
     if persist_directory:
         return persist_directory
+    durable_ack.resolve_data_root()  # raises ValueError on a conflict
     env_chroma = os.getenv("CHROMA_PERSIST_DIR")
     if env_chroma:
         return env_chroma
