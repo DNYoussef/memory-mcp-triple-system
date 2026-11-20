@@ -13,6 +13,7 @@ from loguru import logger
 
 from ._mutation_lock import guarded_mutation
 from ..stores import durable_ack
+from ..indexing.vector_indexer import VectorIndexer
 from ..indexing.embedding_pipeline import CONSOLIDATION_THRESHOLD
 
 
@@ -133,7 +134,7 @@ class ConsolidationMixin:
         """Merge two similar chunks."""
         merged_text, merged_metadata = self._merge_chunks(doc1, doc2, meta1, meta2)
         # Chroma takes scalar metadata only: the merged tag list is stored as JSON, like every other write
-        merged_metadata = self.vector_indexer.sanitize_metadata(merged_metadata)
+        merged_metadata = VectorIndexer.sanitize_metadata(merged_metadata)
         # 1A: the merged text always gets its own vector from the shared embedder, checked before the write
         merged_embedding = self._embed_text(merged_text)
         self.vector_indexer.check_write([merged_embedding])
