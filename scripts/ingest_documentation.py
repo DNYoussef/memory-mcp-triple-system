@@ -20,7 +20,7 @@ if sys.platform == 'win32':
 sys.path.insert(0, str(Path(__file__).parent.parent))
 
 from src.chunking.semantic_chunker import SemanticChunker
-from src.indexing.embedding_pipeline import EmbeddingPipeline
+from src.indexing.embedding_pipeline import DOCUMENT, QUERY, EmbeddingPipeline, get_embedder
 from src.indexing.vector_indexer import VectorIndexer, resolve_persist_dir
 
 
@@ -133,7 +133,7 @@ def ingest_file(
 
     # Generate embeddings
     chunk_texts = [c['text'] for c in chunks]
-    embeddings = embedder.encode(chunk_texts)
+    embeddings = embedder.encode(chunk_texts, prompt_name=DOCUMENT)
     print(f"    Embeddings: {len(embeddings)} generated")
 
     # Index in ChromaDB
@@ -168,7 +168,7 @@ def test_self_retrieval(
         print(f"\nQuery: \"{query}\"")
 
         # Generate query embedding
-        query_embedding = embedder.encode_single(query)
+        query_embedding = embedder.encode_single(query, prompt_name=QUERY)
 
         # Search
         results = indexer.search_similar(
@@ -214,18 +214,15 @@ def main():
     print("✓ SemanticChunker ready")
 
     print("\nInitializing embedder...")
-    print("  NOTE: This requires downloading the model if not cached.")
-    print("  Model: sentence-transformers/all-MiniLM-L6-v2 (~90MB)")
-    print("  This may take a minute on first run...")
+    print("  The pinned model (config embeddings section) loads from the local cache only.")
 
     try:
-        embedder = EmbeddingPipeline(model_name='all-MiniLM-L6-v2')
+        embedder = get_embedder(config)  # the one pinned model, as the worker uses it
         print(f"✓ EmbeddingPipeline ready (dim={embedder.embedding_dim})")
     except Exception as e:
         print(f"\n❌ ERROR: Could not load embedding model")
         print(f"   {e}")
-        print("\n   Make sure you have internet connection for first-time model download.")
-        print("   Or download the model manually and update the path in config.")
+        print("\n   The pinned model must be in the local Hugging Face cache, with CUDA available.")
         sys.exit(1)
 
     print("\nInitializing vector indexer...")
@@ -233,7 +230,7 @@ def main():
         persist_directory=persist_directory,
         collection_name=collection_name
     )
-    indexer.create_collection(vector_size=384)
+    indexer.create_collection()  # the dimension is recorded from the model at the first write
     print("✓ VectorIndexer ready")
 
     # Step 2: Collect documentation files

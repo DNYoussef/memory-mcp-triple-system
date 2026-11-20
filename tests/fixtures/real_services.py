@@ -101,15 +101,12 @@ def real_chromadb_client(temp_data_dir: Path):
 @pytest.fixture
 def real_embedding_pipeline():
     """
-    Real EmbeddingPipeline with sentence-transformers.
-
-    Uses a small model for fast test execution.
+    The process's one pinned embedding model (1A: there is no small test model; needs CUDA and the
+    local cache).
     """
-    from src.indexing.embedding_pipeline import EmbeddingPipeline
+    from src.indexing.embedding_pipeline import get_embedder
 
-    # Use small model for tests
-    pipeline = EmbeddingPipeline(model_name="all-MiniLM-L6-v2")
-    return pipeline
+    return get_embedder()
 
 
 @pytest.fixture
@@ -187,7 +184,7 @@ def indexed_documents(real_vector_indexer, real_embedding_pipeline, sample_docum
 
     # Generate embeddings
     texts = [chunk["text"] for chunk in chunks]
-    embeddings = real_embedding_pipeline.encode(texts)
+    embeddings = real_embedding_pipeline.encode(texts, prompt_name="Document")
 
     # Index chunks using batch API
     real_vector_indexer.index_chunks(chunks, embeddings.tolist())

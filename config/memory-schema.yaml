@@ -59,8 +59,8 @@ storage_tiers:
     type: "embedding"
     backend: "chromadb"
     collection_name: "memory_chunks"
-    embedding_model: "sentence-transformers/all-MiniLM-L6-v2"
-    embedding_dim: 384
+    embedding_model: "google/embeddinggemma-2"  # pinned in src/indexing/embedding_pipeline.py
+    # embedding dimension: read from the loaded model and recorded on each collection (no constant)
     use_cases:
       - "semantic_search"
       - "similarity_queries"
