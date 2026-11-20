@@ -1,54 +1,182 @@
-# Core Dependencies
-python-dotenv==1.0.0
-pydantic==2.5.0
-pyyaml==6.0.1
-
-# NumPy compatibility - must be <2 for spacy/torch compatibility
-numpy<2.0.0
-
-# Vector Layer (v5.0: Docker-free with ChromaDB)
-# ISS-039 fix: Pinned versions for reproducible builds
+# Memory worker lock, laneC step 1A (CUDA): the exact distribution set of work/p1a/venv, the environment the
+# 1A gate passes in. Python 3.12.5 (64-bit). Install into a fresh venv with:
+#   python -m pip install --no-deps -r <this file>  &&  python -m pip check
+# --no-deps: every distribution is pinned here, so nothing is resolved. torch/torchvision come from the cu129
+# index (the +cu129 local versions exist only there). wt-p1a/requirements.txt is byte-identical to this file.
+--extra-index-url https://download.pytorch.org/whl/cu129
+aiofiles==23.2.1
+aiohappyeyeballs==2.6.1
+aiohttp==3.13.2
+aiosignal==1.4.0
+annotated-types==0.7.0
+anyio==4.16.0
+attrs==25.4.0
+backoff==2.2.1
+bandit==1.7.5
+bcrypt==5.0.0
+black==23.12.0
+blinker==1.9.0
+blis==1.3.3
+build==1.3.0
+cachetools==6.2.1
+catalogue==2.0.10
+certifi==2025.10.5
+charset-normalizer==3.4.4
 chromadb==1.3.0
-sentence-transformers==5.1.0
-transformers==4.44.0  # Stable release, avoids dev version issues
-
-# Graph Layer (v5.0: In-memory with NetworkX)
-networkx==3.5
-spacy>=3.8.0  # Python 3.12 compatibility fix
-# hipporag - implemented in-repo (src/services/hipporag_service.py); external package not required
-
-# Bayesian Layer
-pgmpy==0.1.24
-torch==2.2.0  # Python 3.12 compatible
-torch-geometric==2.4.0
-
-# Retrieval & NLP
-rank-bm25==0.2.2
-nltk==3.8.1
-
-# API & Integration
+click==8.5.1
+cloudpathlib==0.16.0
+colorama==0.4.6
+coloredlogs==15.0.1
+confection==0.1.5
+coverage==7.11.0
+cymem==2.0.11
+distro==1.9.0
+durationpy==0.10
+en_core_web_sm @ https://github.com/explosion/spacy-models/releases/download/en_core_web_sm-3.8.0/en_core_web_sm-3.8.0-py3-none-any.whl
 fastapi==0.104.1
-uvicorn[standard]==0.24.0
-watchdog==3.0.0
-python-multipart==0.0.6
-flask==3.0.3  # Curation UI (src/ui/curation_app.py)
-aiofiles==23.2.1  # Async file IO for capture buffer (src/services/capture)
-# redis removed (v5.0: using Python dict cache instead)
-
-# Logging
+filelock==3.20.0
+Flask==3.0.3
+flatbuffers==25.9.23
+frozenlist==1.8.0
+fsspec==2025.10.0
+gitdb==4.0.12
+GitPython==3.1.45
+google-auth==2.42.1
+googleapis-common-protos==1.71.0
+grpcio==1.76.0
+h11==0.16.0
+hf-xet==1.8.0
+httpcore==1.0.9
+httpcore2==2.16.2
+httptools==0.7.1
+httpx==0.28.1
+httpx2==2.16.2
+huggingface_hub==2.4.0
+humanfriendly==10.0
+idna==3.20
+importlib_metadata==8.7.0
+importlib_resources==6.5.2
+iniconfig==2.3.0
+itsdangerous==2.2.0
+Jinja2==3.1.6
+joblib==1.5.2
+jsonschema==4.25.1
+jsonschema-specifications==2025.9.1
+kubernetes==34.1.0
+langcodes==3.5.0
+language_data==1.3.0
 loguru==0.7.2
-
-# Testing
+marisa-trie==1.3.1
+markdown-it-py==4.0.0
+MarkupSafe==3.0.3
+mdurl==0.1.2
+mmh3==5.2.0
+mpmath==1.3.0
+multidict==6.7.0
+murmurhash==1.0.13
+mypy==1.7.1
+mypy_extensions==1.1.0
+networkx==3.5
+nltk==3.8.1
+numpy==1.26.4
+oauthlib==3.3.1
+onnxruntime==1.23.2
+opentelemetry-api==1.38.0
+opentelemetry-exporter-otlp-proto-common==1.38.0
+opentelemetry-exporter-otlp-proto-grpc==1.38.0
+opentelemetry-proto==1.38.0
+opentelemetry-sdk==1.38.0
+opentelemetry-semantic-conventions==0.59b0
+opt_einsum==3.4.0
+orjson==3.11.4
+overrides==7.7.0
+packaging==25.0
+pandas==2.3.3
+pathspec==0.12.1
+patsy==1.0.2
+pgmpy==0.1.24
+pillow==12.0.0
+platformdirs==4.5.0
+pluggy==1.6.0
+posthog==5.4.0
+preshed==3.0.10
+propcache==0.4.1
+protobuf==6.33.0
+psutil==7.1.2
+py-cpuinfo==9.0.0
+pyasn1==0.6.1
+pyasn1_modules==0.4.2
+pybase64==1.4.2
+pydantic==2.12.5
+pydantic_core==2.41.5
+Pygments==2.19.2
+pyparsing==3.2.5
+PyPika==0.48.9
+pyproject_hooks==1.2.0
+pyreadline3==3.5.4
 pytest==7.4.3
-pytest-cov==4.1.0
 pytest-asyncio==0.21.1
 pytest-benchmark==4.0.0
-
-# Development
-black==23.12.0
+pytest-cov==4.1.0
+python-dateutil==2.9.0.post0
+python-dotenv==1.0.0
+python-multipart==0.0.6
+pytz==2025.2
+PyYAML==6.0.1
+rank-bm25==0.2.2
+referencing==0.37.0
+regex==2025.10.23
+requests==2.32.5
+requests-oauthlib==2.0.0
+rich==14.2.0
+rpds-py==0.28.0
+rsa==4.9.1
 ruff==0.1.8
-mypy==1.7.1
-
-# Security
-bandit==1.7.5
-# Cache bust: 1774325964
+safetensors==0.8.0
+scikit-learn==1.7.2
+scipy==1.16.3
+sentence-transformers==6.3.0
+setuptools==80.9.0
+six==1.17.0
+smart-open==6.4.0
+smmap==5.0.2
+sniffio==1.3.1
+spacy==3.8.11
+spacy-legacy==3.0.12
+spacy-loggers==1.0.5
+srsly==2.5.1
+starlette==0.27.0
+statsmodels==0.14.5
+stevedore==5.5.0
+sympy==1.14.0
+tenacity==9.1.2
+thinc==8.3.10
+threadpoolctl==3.6.0
+tokenizers==0.23.3
+torch==2.8.0+cu129
+torch-geometric==2.7.0
+torchvision==0.23.0+cu129
+tqdm==4.67.1
+transformers==5.23.0
+truststore==0.10.5
+typer==0.9.4
+typer-slim==0.21.1
+types-networkx==3.5.0.20251106
+types-PyYAML==6.0.12.20250915
+types-requests==2.32.4.20250913
+typing-inspection==0.4.2
+typing_extensions==4.16.0
+tzdata==2025.2
+urllib3==2.3.0
+uvicorn==0.24.0
+wasabi==1.1.3
+watchdog==3.0.0
+watchfiles==1.1.1
+weasel==0.4.3
+websocket-client==1.9.0
+websockets==15.0.1
+Werkzeug==3.1.8
+win32_setctime==1.2.0 ; sys_platform == "win32"
+xxhash==3.6.0
+yarl==1.22.0
+zipp==3.23.0
