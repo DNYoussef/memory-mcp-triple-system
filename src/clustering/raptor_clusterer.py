@@ -11,15 +11,22 @@ NASA Rule 10 Compliant: All functions ≤60 LOC
 
 from typing import List, Dict, Any
 from sklearn.mixture import GaussianMixture
+from sklearn.metrics import silhouette_score
+import numpy as np
+from loguru import logger
 
 # 1A (A-F7): diagonal covariance. A full covariance at 768 dims is 295,296 parameters per component;
 # with tens of samples it is rank-deficient and the BIC is dominated by the parameter penalty, so model
 # selection always returned the smallest k (planted 3 clusters at 768-d: full picks k=2, ARI 0.56;
 # diag picks k=3, ARI 1.0; laneC/work/p1a/probes/probe_batch_gmm.py). Diagonal keeps 768 per component.
 COVARIANCE = "diag"
-from sklearn.metrics import silhouette_score
-import numpy as np
-from loguru import logger
+
+
+def _reg_covar(X) -> float:
+    """Variance floor = 1/dim, the per-dimension variance of a unit vector. The sklearn default (1e-6) lets a
+    one-sample diagonal component collapse, so BIC kept adding clusters on small inputs (5 samples at 768-d:
+    k=4, ARI 0.29; with 1/dim: k=2, ARI 1.0; 45 samples: k=3, ARI 1.0 either way; probes/probe_regcovar.py)."""
+    return 1.0 / X.shape[1]
 
 
 class RAPTORClusterer:
@@ -190,6 +197,7 @@ class RAPTORClusterer:
             n_components=n_components,
             random_state=self.random_state,
             covariance_type=COVARIANCE,
+            reg_covar=_reg_covar(X),
         )
         return gmm
 
@@ -238,6 +246,7 @@ class RAPTORClusterer:
                     n_components=k,
                     random_state=self.random_state,
                     covariance_type=COVARIANCE,
+                    reg_covar=_reg_covar(X),
                 )
                 gmm.fit(X)
                 bic = gmm.bic(X)
