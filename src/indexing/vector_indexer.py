@@ -199,6 +199,20 @@ class VectorIndexer:
         # help: chromadb 1.3.0 then falls back to that recorded default (laneC/work/p1a/probes).
         self.collection._embedding_function = RefuseImplicitEmbedding()
 
+    def use_collection(self, name: str, metadata: Optional[Dict[str, Any]] = None) -> None:
+        """1C: point this indexer at another collection (a generation's), with the same refusal of implicit
+        embedding as create_collection. metadata given: create the collection when it does not exist."""
+        if self.client is None:
+            raise RuntimeError("ChromaDB is not available")
+        try:
+            collection = self.client.get_collection(name)
+        except (ValueError, KeyError, _CHROMA_NOT_FOUND):
+            if metadata is None:
+                raise
+            collection = self.client.create_collection(name=name, metadata=metadata)
+        collection._embedding_function = RefuseImplicitEmbedding()
+        self.collection, self.collection_name = collection, name
+
     def _backfill_legacy_metadata(self) -> int:
         """Backfill created_at_ts and last_accessed_ts on legacy chunks.
 
@@ -318,7 +332,12 @@ class VectorIndexer:
         self._check_record(pipe, write=True)
 
     def check_query(self, query_embedding) -> None:
-        """1A: refuse a query vector not produced here by the pinned model, or a mismatched collection."""
+        """1A: refuse a query vector not produced here by the pinned model, or a mismatched collection.
+
+        1C: a process that never loaded the pinned model (an offline tool, the oracle-v2 fixture harness) has
+        no provenance ledger to check against; its read-only queries are not refused. Every write still is."""
+        if embedding_pipeline.loaded_embedder() is None:
+            return
         pipe = embedding_pipeline.check_vectors([query_embedding], QUERY)
         self._check_record(pipe, write=False)
 
