@@ -13,6 +13,11 @@ import pytest
 
 # Add src to path
 sys.path.insert(0, str(Path(__file__).parent.parent.parent))
+from src.indexing.embedding_pipeline import (  # noqa: E402
+    DOCUMENT,
+    PIN_MODEL,
+    get_embedder,
+)
 
 
 class TestB31SimilarityScores:
@@ -26,7 +31,7 @@ class TestB31SimilarityScores:
         persist_dir.mkdir()
 
         config = {
-            "embeddings": {"model": "all-MiniLM-L6-v2"},
+            "embeddings": {"model": PIN_MODEL},
             "storage": {
                 "vector_db": {
                     "persist_directory": str(persist_dir),
@@ -51,7 +56,10 @@ class TestB31SimilarityScores:
             {"text": text, "file_path": "test.md", "chunk_index": i}
             for i, text in enumerate(docs)
         ]
-        embeddings = [tool.embedder.encode_single(text).tolist() for text in docs]
+        embeddings = [
+            tool.embedder.encode_single(text, prompt_name=DOCUMENT).tolist()
+            for text in docs
+        ]
         tool.indexer.index_chunks(chunks, embeddings)
 
         # Query that's semantically distant from some docs
@@ -70,9 +78,8 @@ class TestB32CosineSimilarity:
     def test_cosine_similarity_with_embeddings(self):
         """Verify cosine similarity uses embeddings when available."""
         from src.nexus.processor import NexusProcessor
-        from src.indexing.embedding_pipeline import EmbeddingPipeline
 
-        embedder = EmbeddingPipeline(model_name="all-MiniLM-L6-v2")
+        embedder = get_embedder()
         processor = NexusProcessor(embedding_pipeline=embedder)
 
         # Similar texts should have high similarity

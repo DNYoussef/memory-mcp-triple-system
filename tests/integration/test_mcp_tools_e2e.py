@@ -15,6 +15,7 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent.parent.parent))
+from src.indexing.embedding_pipeline import DOCUMENT, QUERY  # noqa: E402
 
 
 class TestVectorSearchE2E:
@@ -35,7 +36,9 @@ class TestVectorSearchE2E:
         NASA Rule 10: 27 LOC (<=60)
         """
         query = "What database does Memory MCP use?"
-        query_embedding = real_embedding_pipeline.encode_single(query)
+        query_embedding = real_embedding_pipeline.encode_single(
+            query, prompt_name=QUERY
+        )
 
         results = indexed_documents.search_similar(
             query_embedding=query_embedding, top_k=5
@@ -62,7 +65,9 @@ class TestVectorSearchE2E:
         NASA Rule 10: 25 LOC (<=60)
         """
         query = "What coding standards exist?"
-        query_embedding = real_embedding_pipeline.encode_single(query)
+        query_embedding = real_embedding_pipeline.encode_single(
+            query, prompt_name=QUERY
+        )
 
         # Search should work with metadata
         results = indexed_documents.search_similar(
@@ -90,7 +95,9 @@ class TestVectorSearchE2E:
         NASA Rule 10: 19 LOC (<=60)
         """
         query = "What is the price of bitcoin?"
-        query_embedding = real_embedding_pipeline.encode_single(query)
+        query_embedding = real_embedding_pipeline.encode_single(
+            query, prompt_name=QUERY
+        )
 
         results = indexed_documents.search_similar(
             query_embedding=query_embedding, top_k=5
@@ -117,7 +124,7 @@ class TestMemoryStoreE2E:
         NASA Rule 10: 35 LOC (<=60)
         """
         text = "Important fact: Python is a programming language"
-        embedding = real_embedding_pipeline.encode([text])[0]
+        embedding = real_embedding_pipeline.encode([text], prompt_name=DOCUMENT)[0]
 
         # Store using index_chunks API
         chunk = {
@@ -129,7 +136,9 @@ class TestMemoryStoreE2E:
         real_vector_indexer.index_chunks([chunk], [embedding.tolist()])
 
         # Retrieve
-        query_embedding = real_embedding_pipeline.encode(["What is Python?"])[0]
+        query_embedding = real_embedding_pipeline.encode(
+            ["What is Python?"], prompt_name=QUERY
+        )[0]
         results = real_vector_indexer.search_similar(
             query_embedding=query_embedding, top_k=1
         )
@@ -170,7 +179,7 @@ class TestMemoryStoreE2E:
         # Create chunks for batch insertion
         chunks = []
         texts = [m["text"] for m in memories]
-        embeddings = real_embedding_pipeline.encode(texts)
+        embeddings = real_embedding_pipeline.encode(texts, prompt_name=DOCUMENT)
 
         for i, (memory, emb) in enumerate(zip(memories, embeddings)):
             chunks.append(
@@ -187,7 +196,7 @@ class TestMemoryStoreE2E:
 
         # Query for programming languages
         query_embedding = real_embedding_pipeline.encode(
-            ["What programming languages are there?"]
+            ["What programming languages are there?"], prompt_name=QUERY
         )[0]
         results = real_vector_indexer.search_similar(
             query_embedding=query_embedding, top_k=3

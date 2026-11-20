@@ -6,6 +6,7 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent.parent.parent))
+from src.indexing.embedding_pipeline import DOCUMENT, PIN_MODEL, QUERY  # noqa: E402
 
 
 class TestVectorIndexerRealChromaDB:
@@ -17,7 +18,7 @@ class TestVectorIndexerRealChromaDB:
         """Verify documents are actually persisted to ChromaDB."""
         # Add a document using index_chunks API
         text = "Test document for ChromaDB"
-        embedding = real_embedding_pipeline.encode([text])[0]
+        embedding = real_embedding_pipeline.encode([text], prompt_name=DOCUMENT)[0]
 
         chunk = {
             "text": text,
@@ -36,7 +37,7 @@ class TestVectorIndexerRealChromaDB:
     ):
         """Test semantic search returns relevant results."""
         query = "What is NASA Rule 10?"
-        query_embedding = real_embedding_pipeline.encode([query])[0]
+        query_embedding = real_embedding_pipeline.encode([query], prompt_name=QUERY)[0]
 
         results = indexed_documents.search_similar(
             query_embedding=query_embedding, top_k=3
@@ -55,7 +56,7 @@ class TestVectorIndexerRealChromaDB:
         """Verify document deletion works."""
         # Add then delete using index_chunks API
         text = "Document to delete"
-        embedding = real_embedding_pipeline.encode([text])[0]
+        embedding = real_embedding_pipeline.encode([text], prompt_name=DOCUMENT)[0]
 
         chunk = {
             "text": text,
@@ -77,17 +78,21 @@ class TestVectorIndexerRealChromaDB:
     def test_embedding_dimensions_match(self, real_embedding_pipeline):
         """Verify embeddings have correct dimensions."""
         text = "Test text"
-        embedding = real_embedding_pipeline.encode([text])[0]
+        embedding = real_embedding_pipeline.encode([text], prompt_name=DOCUMENT)[0]
 
-        # all-MiniLM-L6-v2 produces 384-dim embeddings
-        assert len(embedding) == 384, f"Expected 384 dims, got {len(embedding)}"
+        # the width is whatever the pinned model reports
+        dim = real_embedding_pipeline.model.get_sentence_embedding_dimension()
+        assert len(embedding) == dim == real_embedding_pipeline.embedding_dim, (
+            len(embedding),
+            dim,
+        )
 
     def test_batch_indexing(
         self, real_vector_indexer, real_embedding_pipeline, sample_documents
     ):
         """Test batch document indexing."""
         texts = [doc["text"] for doc in sample_documents[:3]]
-        embeddings = real_embedding_pipeline.encode(texts)
+        embeddings = real_embedding_pipeline.encode(texts, prompt_name=DOCUMENT)
 
         # Create chunks for batch indexing
         chunks = []
@@ -118,7 +123,7 @@ class TestVectorSearchToolRealChromaDB:
         from src.mcp.tools.vector_search import VectorSearchTool
 
         config = {
-            "embeddings": {"model": "all-MiniLM-L6-v2"},
+            "embeddings": {"model": PIN_MODEL},
             "storage": {
                 "vector_db": {
                     "persist_directory": str(temp_data_dir / "vector_test"),

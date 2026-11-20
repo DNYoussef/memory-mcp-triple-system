@@ -13,6 +13,12 @@ import pytest
 
 # Add src to path
 sys.path.insert(0, str(Path(__file__).parent.parent.parent))
+from src.indexing.embedding_pipeline import (  # noqa: E402
+    DOCUMENT,
+    PIN_MODEL,
+    QUERY,
+    get_embedder,
+)
 
 
 class TestEndToEndVectorSearch:
@@ -63,7 +69,6 @@ Second section with different semantic content about embeddings.
         NASA Rule 10: 35 LOC
         """
         from src.chunking.semantic_chunker import SemanticChunker
-        from src.indexing.embedding_pipeline import EmbeddingPipeline
         from src.indexing.vector_indexer import VectorIndexer
 
         # 1. Chunk the markdown file
@@ -74,8 +79,10 @@ Second section with different semantic content about embeddings.
         assert len(chunks) >= 1, "Should produce at least 1 chunk"
 
         # 2. Generate embeddings
-        embedder = EmbeddingPipeline(model_name="all-MiniLM-L6-v2")
-        embeddings = embedder.encode_batch([c["text"] for c in chunks])
+        embedder = get_embedder()
+        embeddings = embedder.encode_batch(
+            [c["text"] for c in chunks], prompt_name=DOCUMENT
+        )
         assert len(embeddings) == len(chunks), "Should have embedding per chunk"
 
         # 3. Index in ChromaDB
@@ -93,7 +100,7 @@ Second section with different semantic content about embeddings.
 
         # 4. Search and retrieve
         query = "vector search embeddings"
-        query_embedding = embedder.encode_single(query)
+        query_embedding = embedder.encode_single(query, prompt_name=QUERY)
         results = indexer.search(query_embedding.tolist(), top_k=3)
 
         assert len(results) >= 1, "Should find at least 1 result"
@@ -109,7 +116,7 @@ Second section with different semantic content about embeddings.
         from src.mcp.tools.vector_search import VectorSearchTool
 
         config = {
-            "embeddings": {"model": "all-MiniLM-L6-v2"},
+            "embeddings": {"model": PIN_MODEL},
             "storage": {
                 "vector_db": {
                     "persist_directory": chroma_persist_dir,
@@ -128,7 +135,7 @@ Second section with different semantic content about embeddings.
 
         # Index a test document
         test_text = "Machine learning is a subset of artificial intelligence."
-        embedding = tool.embedder.encode_single(test_text)
+        embedding = tool.embedder.encode_single(test_text, prompt_name=DOCUMENT)
         tool.indexer.add_document(
             doc_id="test_doc",
             text=test_text,
@@ -150,7 +157,7 @@ Second section with different semantic content about embeddings.
         from src.mcp.tools.vector_search import VectorSearchTool
 
         config = {
-            "embeddings": {"model": "all-MiniLM-L6-v2"},
+            "embeddings": {"model": PIN_MODEL},
             "storage": {
                 "vector_db": {
                     "persist_directory": chroma_persist_dir,
@@ -165,7 +172,7 @@ Second section with different semantic content about embeddings.
         # Index 10 documents
         for i in range(10):
             text = f"Document {i} about topic {i % 3}"
-            emb = tool.embedder.encode_single(text)
+            emb = tool.embedder.encode_single(text, prompt_name=DOCUMENT)
             tool.indexer.add_document(
                 doc_id=f"doc_{i}",
                 text=text,
@@ -190,7 +197,7 @@ Second section with different semantic content about embeddings.
         from src.mcp.tools.vector_search import VectorSearchTool
 
         config = {
-            "embeddings": {"model": "all-MiniLM-L6-v2"},
+            "embeddings": {"model": PIN_MODEL},
             "storage": {
                 "vector_db": {
                     "persist_directory": chroma_persist_dir,
@@ -211,7 +218,7 @@ Second section with different semantic content about embeddings.
         ]
 
         for i, text in enumerate(docs):
-            emb = tool.embedder.encode_single(text)
+            emb = tool.embedder.encode_single(text, prompt_name=DOCUMENT)
             tool.indexer.add_document(
                 doc_id=f"doc_{i}",
                 text=text,
