@@ -16,7 +16,13 @@ from loguru import logger
 
 from ..stores import durable_ack
 from . import embedding_pipeline
-from .embedding_pipeline import DOCUMENT, QUERY, CollectionModelMismatchError, EmbeddingContractError
+from .embedding_pipeline import (
+    DOCUMENT,
+    QUERY,
+    CollectionModelMismatchError,
+    EmbeddingContractError,
+    EmbeddingProvenanceError,
+)
 from tenacity import (
     retry,
     stop_after_attempt,
@@ -56,8 +62,22 @@ try:
     import chromadb.errors
     from chromadb.config import Settings
 
+    from chromadb.api.types import EmbeddingFunction
+
     CHROMADB_AVAILABLE = True
     _CHROMA_NOT_FOUND = chromadb.errors.NotFoundError
+
+    class RefuseImplicitEmbedding(EmbeddingFunction):
+        """1A: Chroma never embeds text itself. Its default function is ONNX MiniLM (384 dimensions), a second
+        model outside the pin; a document-only add, update, upsert or query_texts call would reach it."""
+
+        def __init__(self) -> None:
+            pass
+
+        def __call__(self, input):
+            raise EmbeddingProvenanceError(
+                "Chroma was asked to embed text itself; every vector must come from the pinned embedder"
+            )
 except ImportError:
     CHROMADB_AVAILABLE = False
     _CHROMA_NOT_FOUND = Exception  # never matched when chromadb absent
@@ -171,6 +191,10 @@ class VectorIndexer:
                 },
             )
             logger.info(f"Created collection '{self.collection_name}'")
+        # 1A: replace the collection's embedding function on the open handle. Passing one to get_collection
+        # conflicts with the default recorded on existing collections, and embedding_function=None does not
+        # help: chromadb 1.3.0 then falls back to that recorded default (laneC/work/p1a/probes).
+        self.collection._embedding_function = RefuseImplicitEmbedding()
 
     def _backfill_legacy_metadata(self) -> int:
         """Backfill created_at_ts and last_accessed_ts on legacy chunks.
@@ -610,6 +634,12 @@ class VectorIndexer:
         if self.collection is None:
             logger.warning("ChromaDB unavailable -- skipping update_chunks")
             return False
+        if documents is not None and embeddings is None and ids:
+            # 1A: new text gets its vector from the pinned embedder, never from Chroma or the old vector
+            pipe = embedding_pipeline.loaded_embedder()
+            if pipe is None:
+                raise EmbeddingProvenanceError("document update needs the pinned embedder; none is loaded")
+            embeddings = pipe.encode(list(documents), prompt_name=DOCUMENT).tolist()
         if embeddings is not None and ids:
             self.check_write(embeddings)  # 1A: raised to the caller, never swallowed below
 

@@ -250,8 +250,15 @@ class TestVectorIndexer:
 
         assert success is True
 
-    def test_update_chunks_documents(self, indexer):
-        """Test updating documents only."""
+    def test_update_chunks_documents(self, indexer, monkeypatch):
+        """Test updating documents only (1A: the new text is re-embedded by the loaded pinned embedder)."""
+        import numpy as np
+
+        class _Pipe:
+            def encode(self, texts, *, prompt_name):
+                assert prompt_name == embedding_pipeline.DOCUMENT
+                return np.full((len(texts), 384), 0.2, dtype=np.float32)
+        monkeypatch.setattr(embedding_pipeline, "loaded_embedder", lambda: _Pipe())
         indexer.create_collection(vector_size=384)
 
         # Index a chunk
@@ -272,8 +279,9 @@ class TestVectorIndexer:
         assert success is True
 
         # Verify update
-        updated_result = indexer.collection.get(ids=[chunk_id])
+        updated_result = indexer.collection.get(ids=[chunk_id], include=["documents", "embeddings"])
         assert updated_result["documents"][0] == "Updated document text"
+        assert abs(updated_result["embeddings"][0][0] - 0.2) < 1e-6
 
     def test_update_chunks_all_fields(self, indexer):
         """Test updating all fields (embeddings, metadata, documents)."""
