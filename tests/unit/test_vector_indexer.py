@@ -7,7 +7,26 @@ import pytest
 import tempfile
 import shutil
 from pathlib import Path
+from src.indexing import embedding_pipeline
 from src.indexing.vector_indexer import VectorIndexer
+
+
+class _FakePinned:
+    """Stands in for the loaded pinned model (4-d toy vectors here are not real embeddings)."""
+
+    model_name, revision = embedding_pipeline.PIN_MODEL, embedding_pipeline.PIN_REVISION
+
+    def __init__(self, dim):
+        self.embedding_dim = dim
+
+    record = embedding_pipeline.EmbeddingPipeline.record
+
+
+@pytest.fixture(autouse=True)
+def _trust_test_vectors(monkeypatch):
+    """These tests cover indexing mechanics, not provenance: the 1A provenance and collection-record
+    refusals are exercised end to end by laneC/work/p1a/gate_1a.py (check c)."""
+    monkeypatch.setattr(embedding_pipeline, "check_vectors", lambda vectors, prompt: _FakePinned(len(vectors[0])))
 
 
 class TestVectorIndexer:

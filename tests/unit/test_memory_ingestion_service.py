@@ -62,7 +62,7 @@ def test_ingest_returns_success(service):
 
 def test_ingest_calls_embedder(service, mock_services):
     service.ingest("Hello world", {})
-    mock_services["embedder"].encode.assert_called_once_with(["Hello world"])
+    mock_services["embedder"].encode.assert_called_once_with(["Hello world"], prompt_name="Document")
 
 
 def test_ingest_calls_indexer_with_chunk_id(service, mock_services):

@@ -12,7 +12,15 @@ import json
 import pytest
 from unittest.mock import Mock, patch, mock_open
 from datetime import datetime, timedelta
+from src.indexing.embedding_pipeline import DOCUMENT
 from src.memory.lifecycle_manager import MemoryLifecycleManager
+
+
+def _doc_embedder():
+    """1A: re-embedding needs an embedder; there is no query-vector fallback any more."""
+    e = Mock()
+    e.encode_single.return_value = [0.5, 0.5, 0.5]
+    return e
 
 
 class TestLifecycleManagerInitialization:
@@ -283,7 +291,7 @@ class TestRehydration:
         """Create lifecycle manager with mocks."""
         mock_indexer = Mock()
         mock_kv_store = Mock()
-        return MemoryLifecycleManager(mock_indexer, mock_kv_store)
+        return MemoryLifecycleManager(mock_indexer, mock_kv_store, _doc_embedder())
 
     def test_make_rehydratable(self, manager):
         """Test making archived chunks rehydratable (>90 days)."""
@@ -486,7 +494,7 @@ class TestRehydration:
             success = manager.rekindle_archived([0.1, 0.2, 0.3], "chunk1")
 
         assert success is True
-        mock_embedder.encode_single.assert_called_once_with("Full text from file")
+        mock_embedder.encode_single.assert_called_once_with("Full text from file", prompt_name=DOCUMENT)
         call_args = mock_indexer.index_chunks.call_args
         assert call_args[1]["embeddings"] == [[0.9, 0.8, 0.7]]
 
@@ -552,7 +560,7 @@ class TestConsolidation:
         """Create lifecycle manager with mocks."""
         mock_indexer = Mock()
         mock_kv_store = Mock()
-        return MemoryLifecycleManager(mock_indexer, mock_kv_store)
+        return MemoryLifecycleManager(mock_indexer, mock_kv_store, _doc_embedder())
 
     def test_consolidate_similar_chunks(self, manager):
         """Test consolidation of chunks with cosine >0.95."""
@@ -663,7 +671,7 @@ class TestConsolidation:
         count = manager.consolidate_similar(threshold=0.95)
 
         assert count == 1
-        mock_embedder.encode_single.assert_called_once_with("Text A\n\nText B")
+        mock_embedder.encode_single.assert_called_once_with("Text A\n\nText B", prompt_name=DOCUMENT)
         call_args = manager.vector_indexer.collection.update.call_args
         assert call_args[1]["embeddings"] == [[0.4, 0.6]]
 

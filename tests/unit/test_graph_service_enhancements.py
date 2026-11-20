@@ -67,7 +67,7 @@ def test_link_similar_entities_adds_edge(graph_service):
     graph_service.add_entity_node("entity_b", "ORG", {"text": "Alpha"})
 
     class DummyEmbedder:
-        def encode(self, texts):
+        def encode(self, texts, prompt_name=None):
             return [[1.0, 0.0] for _ in texts]
 
     links_added = graph_service.link_similar_entities(

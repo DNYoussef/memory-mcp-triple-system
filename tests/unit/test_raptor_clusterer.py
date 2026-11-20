@@ -32,14 +32,11 @@ class TestRAPTORClusterer:
 
     @pytest.fixture
     def sample_embeddings(self):
-        """Create sample embeddings (2 distinct clusters)."""
-        return [
-            [0.1, 0.2, 0.3, 0.4],  # Cluster 1
-            [0.15, 0.25, 0.35, 0.45],  # Cluster 1
-            [0.5, 0.6, 0.7, 0.8],  # Cluster 2
-            [0.12, 0.22, 0.32, 0.42],  # Cluster 1
-            [0.55, 0.65, 0.75, 0.85],  # Cluster 2
-        ]
+        """Create sample embeddings (2 distinct clusters) at the real model width (1A: 768-d, diag GMM)."""
+        rng = np.random.default_rng(0)
+        a, b = rng.normal(size=768), rng.normal(size=768)
+        rows = [a, a, b, a, b]  # clusters 1, 1, 2, 1, 2
+        return [(r + 0.05 * rng.normal(size=768)).tolist() for r in rows]
 
     def test_initialization(self, clusterer):
         """Test RAPTORClusterer initialization."""

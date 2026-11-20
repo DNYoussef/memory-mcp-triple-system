@@ -10,6 +10,7 @@ Tests the 5.5-step SOP pipeline:
 5. Compress - Curated core pattern
 """
 
+from src.indexing.embedding_pipeline import DEDUP_THRESHOLD
 import pytest
 from unittest.mock import Mock
 from src.nexus.processor import NexusProcessor
@@ -71,7 +72,7 @@ class TestNexusProcessor:
     def mock_embedding_pipeline(self):
         """Mock EmbeddingPipeline returning N distinct orthogonal embeddings for N texts."""
         pipeline = Mock()
-        pipeline.encode.side_effect = lambda texts: [
+        pipeline.encode.side_effect = lambda texts, **kw: [
             [1.0 if j == i else 0.0 for j in range(max(len(texts), 3))]
             for i in range(len(texts))
         ]
@@ -96,7 +97,7 @@ class TestNexusProcessor:
     def test_initialization(self, processor):
         """Test processor initialization."""
         assert processor.confidence_threshold == 0.3
-        assert processor.dedup_threshold == 0.95
+        assert processor.dedup_threshold == DEDUP_THRESHOLD  # 1A recalibrated (was 0.95)
         assert processor.weights == {"vector": 0.4, "hipporag": 0.4, "bayesian": 0.2}
 
     def test_recall_from_all_tiers(self, processor):
@@ -501,7 +502,7 @@ class TestNexusProcessorRerank:
     def mock_embedding_pipeline(self):
         """Mock EmbeddingPipeline returning N distinct orthogonal embeddings for N texts."""
         pipeline = Mock()
-        pipeline.encode.side_effect = lambda texts: [
+        pipeline.encode.side_effect = lambda texts, **kw: [
             [1.0 if j == i else 0.0 for j in range(max(len(texts), 3))]
             for i in range(len(texts))
         ]

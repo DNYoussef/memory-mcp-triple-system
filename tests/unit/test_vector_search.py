@@ -57,9 +57,9 @@ class TestVectorSearchTool:
         """Test embedder is lazy loaded."""
         assert tool._embedder is None
 
-        with patch("src.mcp.tools.vector_search.EmbeddingPipeline") as MockEmbedder:
+        with patch("src.mcp.tools.vector_search.get_embedder") as shared:
             _ = tool.embedder
-            MockEmbedder.assert_called_once()
+            shared.assert_called_once_with(tool.config)  # 1A: the shared pinned embedder, given the config
 
     def test_lazy_loading_indexer(self, tool):
         """Test indexer is lazy loaded."""
@@ -171,7 +171,7 @@ class TestVectorSearchExecution:
         """Test execute calls embedder with query."""
         tool.execute("test query", limit=5)
 
-        tool._embedder.encode_single.assert_called_once_with("test query")
+        tool._embedder.encode_single.assert_called_once_with("test query", prompt_name="SearchQuery")
 
     def test_execute_calls_indexer_search(self, tool):
         """Test execute calls indexer search."""
