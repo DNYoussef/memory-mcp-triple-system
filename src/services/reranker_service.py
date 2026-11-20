@@ -96,9 +96,12 @@ class RerankerService:
             logger.info(f"Loading cross-encoder: {self.model_name}")
             start = time.time()
 
-            model = CrossEncoder(
-                self.model_name, max_length=self.max_length, device=self.device
-            )
+            from ..indexing.embedding_pipeline import weight_load_lock
+
+            with weight_load_lock():  # one weight load at a time on this machine
+                model = CrossEncoder(
+                    self.model_name, max_length=self.max_length, device=self.device
+                )
 
             load_time = time.time() - start
             logger.info(

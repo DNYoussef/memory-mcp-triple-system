@@ -19,8 +19,11 @@ or onto a collection recorded for another model (see check_vectors, record).
 import hashlib
 import os
 import sys
+import tempfile
 import threading
+import time
 from collections import OrderedDict
+from contextlib import contextmanager
 from typing import Any, Dict, List, Optional
 
 import numpy as np
@@ -78,6 +81,66 @@ class CollectionModelMismatchError(EmbeddingContractError):
     """A collection is recorded for another model, or holds vectors with no record."""
 
 
+class WeightLoadLockTimeoutError(RuntimeError):
+    """Another process held the machine-wide weight-load lock for longer than the wait allows."""
+
+
+# One model weight load at a time on this machine, across every worker process: two loads at once failed
+# with a HOST memory allocation error (laneC PHASE0-RESULTS run 1). An OS lock on one byte of a file; the OS
+# drops it when the holder closes the file, also when the holder's process dies.
+WEIGHT_LOCK_PATH = os.path.join(tempfile.gettempdir(), "memory-mcp-weight-load.lock")
+WEIGHT_LOCK_TIMEOUT_S = 900.0
+
+
+def _try_lock(f) -> bool:
+    try:
+        if os.name == "nt":
+            import msvcrt
+
+            f.seek(0)
+            msvcrt.locking(f.fileno(), msvcrt.LK_NBLCK, 1)
+        else:
+            import fcntl
+
+            fcntl.flock(f.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        return True
+    except OSError:
+        return False
+
+
+def _unlock(f) -> None:
+    if os.name == "nt":
+        import msvcrt
+
+        f.seek(0)
+        msvcrt.locking(f.fileno(), msvcrt.LK_UNLCK, 1)
+    else:
+        import fcntl
+
+        fcntl.flock(f.fileno(), fcntl.LOCK_UN)
+
+
+@contextmanager
+def weight_load_lock():
+    """Hold the machine-wide weight-load lock; wait for it up to WEIGHT_LOCK_TIMEOUT_S, then refuse."""
+    with open(WEIGHT_LOCK_PATH, "a+b") as f:
+        deadline = time.monotonic() + WEIGHT_LOCK_TIMEOUT_S
+        waited = False
+        while not _try_lock(f):
+            if time.monotonic() >= deadline:
+                raise WeightLoadLockTimeoutError(
+                    f"another process held {WEIGHT_LOCK_PATH} for {WEIGHT_LOCK_TIMEOUT_S:.0f} s; no weights loaded"
+                )
+            if not waited:
+                logger.info(f"Waiting for the weight-load lock {WEIGHT_LOCK_PATH} (another process is loading)")
+                waited = True
+            time.sleep(0.25)
+        try:
+            yield
+        finally:
+            _unlock(f)
+
+
 def _digest(vector) -> bytes:
     return hashlib.sha1(np.ascontiguousarray(vector, dtype=np.float32).tobytes()).digest()
 
@@ -118,7 +181,8 @@ class EmbeddingPipeline:
                 )
             EmbeddingPipeline._claimed = True
         try:
-            self._load(model_name, revision, cache_folder)
+            with weight_load_lock():
+                self._load(model_name, revision, cache_folder)
         except BaseException:
             EmbeddingPipeline._claimed = False
             raise
