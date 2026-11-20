@@ -306,6 +306,37 @@ def get_embedder(config: Optional[Dict[str, Any]] = None) -> EmbeddingPipeline:
     return _shared
 
 
+class DocumentEmbedder:
+    """1C: the pinned model as the idempotent store's document embedder (oracle-v2 CONTRACT, generation sidecars).
+
+    encode(texts) returns DOCUMENT vectors, and spec names the configuration a generation sidecar records. The
+    provider is called on first use, so wiring it does not load the model. Only the DOCUMENT prompt is served."""
+
+    def __init__(self, provider) -> None:
+        self._provider = provider
+
+    @property
+    def spec(self) -> Dict[str, Any]:
+        pipe = self._provider()
+        return {
+            "model_id": pipe.model_name,
+            "revision": pipe.revision,
+            "dimension": int(pipe.embedding_dim),
+            "dtype": "float32-le",
+            "normalization": "model",  # the model's own Normalize layer; nothing is added here
+            "truncation": f"max_seq_length={pipe.max_seq_length}",
+            "prompt_name": DOCUMENT,
+        }
+
+    def encode(self, texts: List[str], prompt_name: str = DOCUMENT) -> np.ndarray:
+        if prompt_name != DOCUMENT:
+            raise EmbeddingProvenanceError(f"the document embedder serves only the {DOCUMENT} prompt")
+        return self._provider().encode(list(texts), prompt_name=DOCUMENT)
+
+    def encode_single(self, text: str, prompt_name: str = DOCUMENT) -> np.ndarray:
+        return self.encode([text], prompt_name=prompt_name)[0]
+
+
 def loaded_embedder() -> Optional[EmbeddingPipeline]:
     """The shared embedder if it is loaded, without loading it."""
     return _shared

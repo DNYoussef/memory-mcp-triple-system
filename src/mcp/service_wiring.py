@@ -31,6 +31,7 @@ from ..stores.kv_store import KVStore, DEFAULT_DB_NAME
 from ..debug.query_trace import QueryTrace
 from ..lifecycle.hotcold_classifier import HotColdClassifier
 from ..memory.lifecycle_manager import MemoryLifecycleManager
+from ..indexing.embedding_pipeline import DocumentEmbedder
 from .obsidian_client import ObsidianMCPClient
 
 # ISS-003 fix: Import Graph and Bayesian engines for full architecture wiring
@@ -192,7 +193,9 @@ class NexusSearchTool:
         self.lifecycle_manager = MemoryLifecycleManager(
             vector_indexer=self.vector_search_tool.indexer,
             kv_store=self.kv_store,
-            embedding_pipeline=_LazyEmbedder(lambda: self.vector_search_tool.embedder),
+            embedding_pipeline=_LazyEmbedder(
+                lambda: DocumentEmbedder(lambda: self.vector_search_tool.embedder)
+            ),
         )
 
         # C3.2: Obsidian client (lazy init)

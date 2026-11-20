@@ -40,7 +40,7 @@ from loguru import logger  # noqa: E402
 
 # Import Memory MCP components
 from src.indexing.vector_indexer import VectorIndexer, resolve_persist_dir  # noqa: E402
-from src.indexing.embedding_pipeline import EmbeddingPipeline  # noqa: E402
+from src.indexing.embedding_pipeline import DocumentEmbedder, EmbeddingPipeline  # noqa: E402
 from src.indexing.embedding_pipeline import get_embedder as _shared_embedder  # noqa: E402
 from src.modes.mode_detector import ModeDetector  # noqa: E402
 from src.routing.query_router import QueryRouter  # noqa: E402
@@ -259,7 +259,7 @@ def get_ingestion_service():
                 from src.services.memory_ingestion_service import MemoryIngestionService
 
                 _ingestion_service = MemoryIngestionService(
-                    embedder=get_embedder(),
+                    embedder=DocumentEmbedder(get_embedder),
                     indexer=get_indexer(),
                     graph_service=get_graph_service(),
                     entity_service=get_entity_service(),
@@ -415,7 +415,7 @@ def get_lifecycle_manager() -> MemoryLifecycleManager:
                 _lifecycle_manager = MemoryLifecycleManager(
                     vector_indexer=get_indexer(),
                     kv_store=get_kv_store(),
-                    embedding_pipeline=get_embedder(),
+                    embedding_pipeline=DocumentEmbedder(get_embedder),
                 )
     return _lifecycle_manager
 
@@ -551,13 +551,10 @@ def _validate_metadata(metadata: Dict[str, Any]) -> Tuple[bool, List[str]]:
 
 
 def _autofill_metadata(metadata: Dict[str, Any], missing: List[str]) -> Dict[str, Any]:
-    now = datetime.utcnow().isoformat()
+    # 1C: the same values as stdio; no generated date enters the caller's metadata, and an omitted project is
+    # left to the ingestion service (configured default, else "untagged").
     if "who" in missing:
-        metadata["who"] = "unknown:http-client"
-    if "when" in missing:
-        metadata["when"] = now
-    if "project" in missing:
-        metadata["project"] = "untagged"
+        metadata["who"] = "unknown"
     if "why" in missing:
         metadata["why"] = "unspecified"
     return metadata
