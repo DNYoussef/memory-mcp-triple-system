@@ -11,6 +11,7 @@ import numpy as np
 from loguru import logger
 
 from ._mutation_lock import guarded_mutation
+from ..stores import durable_ack
 
 
 class ConsolidationMixin:
@@ -131,9 +132,18 @@ class ConsolidationMixin:
         if merged_embedding is not None:
             update_args["embeddings"] = [merged_embedding]
         self.vector_indexer.collection.update(**update_args)
+        # K5: the second row is deleted only after the merged row reads back exactly
+        problem = durable_ack.update_problem(
+            self.vector_indexer, [id1], documents=[merged_text], metadatas=[merged_metadata]
+        )
+        if problem:
+            raise durable_ack.Unverified(problem)
 
         # Delete second chunk
         self.vector_indexer.collection.delete(ids=[id2])
+        problem = durable_ack.absent_problem(self.vector_indexer, [id2])
+        if problem:
+            raise durable_ack.Unverified(problem)
 
         logger.debug(f"Consolidated {id2} into {id1} (similarity: {similarity:.2f})")
 

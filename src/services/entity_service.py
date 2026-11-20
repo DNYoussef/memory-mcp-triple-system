@@ -74,7 +74,7 @@ class EntityService:
         self.nlp = load_spacy_model(model_name)
         logger.info(f"Loaded spaCy model: {model_name}")
 
-    def extract_entities(self, text: str) -> List[Dict[str, Any]]:
+    def extract_entities(self, text: str, strict: bool = False) -> List[Dict[str, Any]]:
         """
         Extract all entities from text.
 
@@ -109,6 +109,8 @@ class EntityService:
 
         except Exception as e:
             logger.error(f"Failed to extract entities: {e}")
+            if strict:  # K7: a query path must see the fault, not "no entities"
+                raise
             return []
 
     # Compiled regex patterns for fallback NER
@@ -184,7 +186,7 @@ class EntityService:
         )
 
     def extract_entities_by_type(
-        self, text: str, entity_types: List[str]
+        self, text: str, entity_types: List[str], strict: bool = False
     ) -> List[Dict[str, Any]]:
         """
         Extract entities filtered by type.
@@ -196,7 +198,7 @@ class EntityService:
         Returns:
             List of filtered entity dictionaries
         """
-        all_entities = self.extract_entities(text)
+        all_entities = self.extract_entities(text, strict=strict)
 
         # Filter by requested types
         filtered = [ent for ent in all_entities if ent["type"] in entity_types]

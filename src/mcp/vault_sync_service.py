@@ -10,8 +10,11 @@ NASA Rule 10 Compliant: All functions <=60 LOC
 from pathlib import Path
 from typing import List, Dict, Any, Optional, Callable, Protocol
 from datetime import datetime
+import hashlib
 import time
 from loguru import logger
+
+from ..stores import durable_ack
 
 from .vault_file_manager import VaultFileManager
 
@@ -91,6 +94,8 @@ class VaultSyncService:
         files_synced = 0
         total_chunks = 0
         errors = []
+        verified: List[str] = []  # K5: every planned chunk id of this operation ends in one of these
+        unknown: List[str] = []
 
         try:
             files = self.file_manager.discover_files(config.extensions)
@@ -98,6 +103,8 @@ class VaultSyncService:
 
             for file_path in files:
                 result = self._sync_single_file(file_path)
+                verified.extend(result.get("verified", []))
+                unknown.extend(result.get("unknown", []))
                 if result["success"]:
                     files_synced += 1
                     total_chunks += result["chunks"]
@@ -110,6 +117,12 @@ class VaultSyncService:
                 "total_chunks": total_chunks,
                 "duration_ms": int((time.time() - start_time) * 1000),
                 "errors": errors,
+                # complete account of a failed sync, however many files failed
+                "partition": (
+                    durable_ack.outcome_text(verified, [], unknown)
+                    if errors and (verified or unknown)
+                    else ""
+                ),
             }
 
         except Exception as e:
@@ -132,9 +145,12 @@ class VaultSyncService:
         Returns:
             Result with success, chunks, error
         """
+        planned: List[str] = []
         try:
             content = self.file_manager.read_file(file_path)
-            if not content or not content.strip():
+            if content is None:  # read or decode failure: a failed file, never a synced one
+                return {"success": False, "chunks": 0, "error": "could not read file"}
+            if not content.strip():
                 return {"success": True, "chunks": 0, "error": None}
 
             metadata = self.file_manager.get_file_metadata(file_path)
@@ -146,8 +162,13 @@ class VaultSyncService:
                 return {"success": True, "chunks": 0, "error": None}
 
             # Enrich with metadata
-            for chunk in chunks:
+            for idx, chunk in enumerate(chunks):
                 chunk["metadata"] = {**metadata, **chunk.get("metadata", {})}
+                # K5: the same file content gets the same ids on a retry, so a retry cannot duplicate it
+                key = f"{relative_path}\0{chunk.get('chunk_index', idx)}\0{chunk['text']}"
+                chunk.setdefault("id", hashlib.sha256(key.encode("utf-8")).hexdigest()[:32])
+            planned = [str(chunk["id"]) for chunk in chunks]
+            durable_ack.record_plan(self.indexer, planned, False, append=True)
 
             # Generate embeddings and index. Embedders may return an ndarray
             # (sentence-transformers) or a list of lists (e.g. qwen3vl / mocks);
@@ -156,13 +177,34 @@ class VaultSyncService:
             embeddings = self.embedder.encode(texts)
             if hasattr(embeddings, "tolist"):
                 embeddings = embeddings.tolist()
-            self.indexer.index_chunks(chunks, embeddings)
+            # Every planned chunk goes to the indexer. The ids are stable, so a retry of the same file
+            # adds no second copy; a row that already holds this document only has its metadata refreshed.
+            digests = self.indexer.index_chunks(chunks, embeddings)
+            for chunk_id, row_digest in (digests.items() if isinstance(digests, dict) else ()):
+                durable_ack.record_fact(self.indexer, chunk_id, "vector", row_digest)
 
             logger.info(f"Synced {file_path.name}: {len(chunks)} chunks")
-            return {"success": True, "chunks": len(chunks), "error": None}
+            return {"success": True, "chunks": len(chunks), "error": None, "verified": planned}
 
+        except durable_ack.Unverified as e:
+            # K5: say exactly which chunks of this file are in the store and which are not
+            logger.error(f"Failed to sync {file_path}: {e}")
+            return {
+                "success": False,
+                "chunks": len(e.verified),
+                "error": str(e),
+                "verified": list(e.verified),
+                "unknown": [i for i in planned if i not in e.verified],
+            }
         except Exception as e:
             logger.error(f"Failed to sync {file_path}: {e}")
+            if planned:  # chunks were planned: none of them is confirmed
+                return {
+                    "success": False,
+                    "chunks": 0,
+                    "error": f"{durable_ack.MARK}: {e}",
+                    "unknown": planned,
+                }
             return {"success": False, "chunks": 0, "error": str(e)}
 
     def watch_changes(

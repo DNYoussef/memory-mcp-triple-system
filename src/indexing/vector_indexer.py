@@ -13,11 +13,13 @@ import time
 import sqlite3
 import threading
 from loguru import logger
+
+from ..stores import durable_ack
 from tenacity import (
     retry,
     stop_after_attempt,
     wait_exponential,
-    retry_if_exception_type,
+    retry_if_exception,
     before_sleep_log,
 )
 
@@ -66,7 +68,8 @@ def db_retry(func):
     return retry(
         stop=stop_after_attempt(3),
         wait=wait_exponential(multiplier=0.1, max=2),
-        retry=retry_if_exception_type((sqlite3.OperationalError, Exception)),
+        # K5: an unverified write is reported, never replayed
+        retry=retry_if_exception(lambda e: not isinstance(e, durable_ack.Unverified)),
         before_sleep=before_sleep_log(logger, "WARNING"),
         reraise=True,
     )(func)
@@ -131,11 +134,10 @@ class VectorIndexer:
         # Initialize collection immediately (fixes VectorIndexer bug)
         self.create_collection()
 
-        # Backfill legacy chunks missing *_ts metadata fields.
-        # Old chunks were indexed before the _ts enrichment code was added.
-        # Without these fields, lifecycle queries using $lt on last_accessed_ts
-        # throw "Expected operand value to be an int or a float" errors.
-        self._backfill_legacy_metadata()
+        # The legacy *_ts backfill no longer runs here. It read every row of the
+        # collection on every start, so one stuck collection blocked every tool
+        # (2026-11-15 outage). Run it on purpose instead:
+        #   python -m src.indexing.backfill_ts [collection ...]
 
         logger.info(f"Initialized ChromaDB at {persist_directory}")
 
@@ -170,15 +172,17 @@ class VectorIndexer:
             )
             logger.info(f"Created collection '{self.collection_name}'")
 
-    def _backfill_legacy_metadata(self) -> None:
+    def _backfill_legacy_metadata(self) -> int:
         """Backfill created_at_ts and last_accessed_ts on legacy chunks.
 
         Older chunks were indexed before the _ts enrichment code existed.
         Without numeric _ts fields, lifecycle queries ($lt on floats) fail
-        with ChromaDB type errors. This runs once at startup and is idempotent.
+        with ChromaDB type errors. Idempotent. Not run at startup; see
+        src/indexing/backfill_ts.py. Returns the number of rows repaired, or -1
+        if the pass failed.
         """
         if self.collection is None:
-            return
+            return 0
 
         try:
             # Get all chunks (ChromaDB returns all if no filter)
@@ -186,7 +190,7 @@ class VectorIndexer:
             ids = result.get("ids", [])
             metadatas = result.get("metadatas", [])
             if not ids:
-                return
+                return 0
 
             from datetime import datetime
 
@@ -249,13 +253,40 @@ class VectorIndexer:
                 logger.info(
                     f"All {len(ids)} chunks have _ts metadata (no backfill needed)"
                 )
+            return repaired
         except Exception as e:
             logger.error(f"Legacy metadata backfill failed: {e}")
+            return -1
+
+    def _verified_add(self, ids, embeddings, documents, metadatas) -> Dict[str, str]:
+        """K5: add, then confirm from a fresh read that exactly these rows are in the store.
+        Returns {id: digest of the row as read back}; raises durable_ack.Unverified otherwise."""
+        before = durable_ack.present_rows(self, ids)
+        self.collection.add(
+            ids=ids, embeddings=embeddings, documents=documents, metadatas=metadatas
+        )
+        problem, digests = durable_ack.rows_problem(self, ids, documents, metadatas)
+        # A re-sync: add leaves an existing id alone. If that row already held this document, bring its
+        # metadata up to date and verify the update; a row with another document stays unverified.
+        same = [n for n, cid in enumerate(ids)
+                if str(cid) not in digests and before.get(str(cid), {}).get("chroma:document") == documents[n]]
+        if problem and same:
+            sids, smeta = [ids[n] for n in same], [metadatas[n] for n in same]
+            self.collection.update(ids=sids, metadatas=smeta)
+            # the document is checked again AFTER the update, in the same read that yields the digest
+            digests.update(durable_ack.refreshed_rows(self, sids, [documents[n] for n in same], smeta))
+            if len(digests) == len(ids):
+                problem = None
+        if problem:
+            raise durable_ack.Unverified(
+                problem, verified=list(digests), unknown=[str(i) for i in ids if str(i) not in digests]
+            )
+        return digests
 
     @db_retry
     def index_chunks(
         self, chunks: List[Dict[str, Any]], embeddings: List[List[float]]
-    ) -> None:
+    ) -> Optional[Dict[str, str]]:
         """
         Index chunks with embeddings. Retries on database lock.
 
@@ -267,8 +298,11 @@ class VectorIndexer:
         assert len(chunks) > 0, "Empty chunks list"
 
         if self.collection is None:
-            logger.warning("ChromaDB unavailable -- skipping index_chunks")
-            return
+            # K5: a write without its vector authority is refused, never skipped and acknowledged
+            raise durable_ack.Unverified(
+                f"{durable_ack.MARK}: the vector store is unavailable; nothing was written",
+                unknown=[str(chunk.get("id") or "") for chunk in chunks],
+            )
 
         # Prepare data for ChromaDB batch add. Prefer caller-provided IDs so
         # vector, graph, lifecycle, and event-log tiers can address one row.
@@ -278,12 +312,13 @@ class VectorIndexer:
 
         # Add to ChromaDB collection with performance tracking
         start = time.perf_counter()
-        self.collection.add(
+        digests = self._verified_add(
             ids=ids, embeddings=embeddings, documents=documents, metadatas=metadatas
         )
         elapsed_ms = (time.perf_counter() - start) * 1000
 
         logger.info(f"Indexed {len(chunks)} chunks in {elapsed_ms:.2f}ms")
+        return digests
 
     @staticmethod
     def sanitize_metadata(metadata: Optional[Dict[str, Any]]) -> Dict[str, Any]:
@@ -352,7 +387,7 @@ class VectorIndexer:
             enriched_metadata["stage"] = "active"
 
         try:
-            self.collection.add(
+            self._verified_add(
                 ids=[doc_id],
                 documents=[text],
                 embeddings=[embedding],
@@ -412,7 +447,7 @@ class VectorIndexer:
         )
 
         try:
-            self.collection.add(
+            self._verified_add(
                 ids=[doc_id],
                 documents=[text],
                 embeddings=[embedding],
@@ -474,7 +509,7 @@ class VectorIndexer:
             metadatas.append(meta)
 
         try:
-            self.collection.add(
+            self._verified_add(
                 ids=ids, documents=documents, embeddings=embeddings, metadatas=metadatas
             )
             return True
@@ -503,6 +538,10 @@ class VectorIndexer:
                 return True  # No-op is successful
 
             self.collection.delete(ids=ids)
+            problem = durable_ack.absent_problem(self, ids)  # K5
+            if problem:
+                logger.error(problem)
+                return False
             logger.info(f"Deleted {len(ids)} chunks from ChromaDB")
             return True
 
@@ -551,6 +590,12 @@ class VectorIndexer:
                 update_params["documents"] = documents
 
             self.collection.update(**update_params)
+            problem = durable_ack.update_problem(  # K5
+                self, ids, documents=update_params.get("documents"), metadatas=update_params.get("metadatas")
+            )
+            if problem:
+                logger.error(problem)
+                return False
             logger.info(f"Updated {len(ids)} chunks in ChromaDB")
             return True
 

@@ -11,6 +11,7 @@ from datetime import datetime, timedelta
 from loguru import logger
 
 from ._mutation_lock import guarded_mutation
+from ..stores import durable_ack
 
 
 class StageTransitionsMixin:
@@ -64,6 +65,7 @@ class StageTransitionsMixin:
             return 0
 
         metadatas = stale_chunks.get("metadatas", []) or [{}] * len(chunk_ids)
+        demoted = 0
         for idx, chunk_id in enumerate(chunk_ids):
             try:
                 _now = datetime.utcnow()
@@ -79,11 +81,18 @@ class StageTransitionsMixin:
                 self.vector_indexer.collection.update(
                     ids=[chunk_id], metadatas=[metadata]
                 )
+                # K5: count only an update that reads back
+                problem = durable_ack.update_problem(
+                    self.vector_indexer, [chunk_id], metadatas=[metadata]
+                )
+                if problem:
+                    raise RuntimeError(problem)
+                demoted += 1
             except Exception as e:
                 logger.error(f"Failed to demote chunk {chunk_id}: {e}")
 
-        logger.info(f"Demoted {len(chunk_ids)} chunks (>{threshold} days old)")
-        return len(chunk_ids)
+        logger.info(f"Demoted {demoted} chunks (>{threshold} days old)")
+        return demoted
 
     @guarded_mutation
     def archive_demoted_chunks(self, threshold_days: Optional[int] = None) -> int:
@@ -158,9 +167,24 @@ class StageTransitionsMixin:
                 json.dumps(metadata, sort_keys=True, default=str),
             )
 
+            # K5: the vector row goes only after both replacement keys read back exactly
+            problem = durable_ack.kv_problem(
+                self.kv_store, f"archived:{chunk_id}", summary
+            ) or durable_ack.kv_problem(
+                self.kv_store,
+                f"archived:{chunk_id}:metadata",
+                json.dumps(metadata, sort_keys=True, default=str),
+            )
+            if problem:
+                logger.error(f"Not archiving chunk {chunk_id}: {problem}")
+                continue
+
             # Delete from vector store
             try:
                 self.vector_indexer.collection.delete(ids=[chunk_id])
+                problem = durable_ack.absent_problem(self.vector_indexer, [chunk_id])
+                if problem:
+                    raise RuntimeError(problem)
                 archived_count += 1
             except Exception as e:
                 logger.error(f"Failed to delete chunk {chunk_id}: {e}")
@@ -206,13 +230,30 @@ class StageTransitionsMixin:
             cutoff = (datetime.utcnow() - timedelta(days=threshold)).timestamp()
             if float(archived_at_ts) < cutoff:
                 # Mark as rehydratable in metadata
-                self.kv_store.set(
-                    f"rehydratable:{chunk_id}",
-                    self.kv_store.get(f"archived:{chunk_id}"),
-                )
+                # K5: one read of the source; a missing or unreadable summary moves nothing
+                summary = self.kv_store.get(f"archived:{chunk_id}")
+                if summary is None:
+                    logger.error(f"Not moving chunk {chunk_id} to rehydratable: archived summary unreadable")
+                    continue
+                self.kv_store.set(f"rehydratable:{chunk_id}", summary)
                 self.kv_store.set(f"rehydratable:{chunk_id}:metadata", metadata_str)
+                # K5: the archived keys go only after both replacements read back exactly
+                problem = durable_ack.kv_problem(
+                    self.kv_store, f"rehydratable:{chunk_id}", summary
+                ) or durable_ack.kv_problem(
+                    self.kv_store, f"rehydratable:{chunk_id}:metadata", metadata_str
+                )
+                if problem:
+                    logger.error(f"Not moving chunk {chunk_id} to rehydratable: {problem}")
+                    continue
                 self.kv_store.delete(f"archived:{chunk_id}")
                 self.kv_store.delete(f"archived:{chunk_id}:metadata")
+                problem = durable_ack.kv_problem(
+                    self.kv_store, f"archived:{chunk_id}", None
+                ) or durable_ack.kv_problem(self.kv_store, f"archived:{chunk_id}:metadata", None)
+                if problem:
+                    logger.error(f"Chunk {chunk_id} is rehydratable but archived keys remain: {problem}")
+                    continue
                 rehydratable_count += 1
 
         logger.info(

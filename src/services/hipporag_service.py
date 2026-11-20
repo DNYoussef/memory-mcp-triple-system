@@ -197,7 +197,7 @@ class HippoRagService:
 
         try:
             # Extract entities using spaCy NER
-            entities = self.entity_service.extract_entities(query)
+            entities = self.entity_service.extract_entities(query, strict=True)
 
             # Normalize entity texts to IDs
             entity_ids = [self._normalize_entity_text(ent["text"]) for ent in entities]
@@ -207,7 +207,7 @@ class HippoRagService:
 
         except Exception as e:
             logger.error(f"Failed to extract query entities: {e}")
-            return []
+            raise
 
     def _match_entities_to_nodes(self, entities: List[str]) -> List[str]:
         """
@@ -315,7 +315,7 @@ class HippoRagService:
 
         except Exception as e:
             logger.error(f"Multi-hop retrieve failed: {e}")
-            return []
+            raise
 
     def _get_query_nodes(self, query: str) -> List[str]:
         """

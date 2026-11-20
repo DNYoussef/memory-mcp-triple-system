@@ -386,7 +386,11 @@ def _kv_get_tool() -> Dict[str, Any]:
     return {
         "name": "kv_get",
         "version": REGISTRY_VERSION,
-        "description": "Read a value from the key-value store by key",
+        "description": (
+            "Read a value from the key-value store by key. A stored value comes back as "
+            "text (an empty stored value is empty text). A key that is not stored answers "
+            "'KEY NOT FOUND: no value is stored under this key'. A read that fails is an error."
+        ),
         "inputSchema": {
             "type": "object",
             "properties": {"key": {"type": "string", "description": "Key to read"}},

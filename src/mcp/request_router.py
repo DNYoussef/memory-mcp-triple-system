@@ -18,6 +18,7 @@ from typing import Dict, Any, List, Optional, TYPE_CHECKING
 
 from loguru import logger
 from ..modes.mode_detector import ModeDetector
+from ..stores import durable_ack
 
 if TYPE_CHECKING:
     from .service_wiring import NexusSearchTool
@@ -158,6 +159,14 @@ def _format_result_full(idx: int, result: Dict[str, Any]) -> Dict[str, Any]:
     }
 
 
+def _graph_load_error(tool: "NexusSearchTool") -> Optional[str]:
+    try:
+        tool.graph_service.ensure_loaded()
+    except RuntimeError as exc:
+        return str(exc)
+    return None
+
+
 def handle_vector_search(
     arguments: Dict[str, Any], tool: "NexusSearchTool"
 ) -> Dict[str, Any]:
@@ -187,6 +196,11 @@ def handle_vector_search(
 
     formatter = _format_result_compact if detail == "compact" else _format_result_full
     content = [formatter(idx, r) for idx, r in enumerate(results, 1)]
+    fault = _graph_load_error(tool)
+    if fault:
+        content.insert(0, {
+            "type": "text", "text": f"GRAPH FAULT (vector-only results): {fault}"
+        })
 
     return {
         "content": content,
@@ -348,6 +362,7 @@ def handle_graph_query(
     limit = arguments.get("limit", 10)
 
     try:
+        tool.graph_service.ensure_loaded()
         if tool.nexus_processor and tool.nexus_processor.graph_query_engine:
             results = tool.nexus_processor.graph_query_engine.query(
                 query=query, top_k=limit, max_hops=max_hops
@@ -358,6 +373,13 @@ def handle_graph_query(
                 r["note"] = "Graph engine not available - using vector fallback"
 
         content = []
+        if "degraded" in locals():
+            content.append({
+                "type": "text",
+                "text": "GRAPH ENGINE UNAVAILABLE (vector fallback results)",
+            })
+        elif not results:
+            content.append({"type": "text", "text": "No graph results"})
         for idx, result in enumerate(results, 1):
             note = result.get("note", "")
             note_text = f"\nNote: {note}" if note else ""
@@ -389,7 +411,9 @@ def handle_entity_extraction(
 
     try:
         if tool.entity_service:
-            entities = tool.entity_service.extract_entities_by_type(text, entity_types)
+            entities = tool.entity_service.extract_entities_by_type(
+                text, entity_types, strict=True
+            )
         else:
             entities = []
             cap_pattern = r"\b([A-Z][a-z]+(?:\s+[A-Z][a-z]+)*)\b"
@@ -430,6 +454,7 @@ def handle_hipporag_retrieve(
     mode = arguments.get("mode", "execution")
 
     try:
+        tool.graph_service.ensure_loaded()
         entity_result = handle_entity_extraction({"text": query}, tool)
         if tool.hipporag_service:
             results = tool.hipporag_service.retrieve_multi_hop(query=query, top_k=limit)
@@ -442,6 +467,11 @@ def handle_hipporag_retrieve(
                 "text": f"=== HippoRAG Pipeline Results ===\nMode: {mode}\nQuery: {query}\n",
             }
         ]
+        if "degraded" in locals():
+            content.append({
+                "type": "text",
+                "text": "HIPPORAG UNAVAILABLE (vector fallback results)",
+            })
 
         if not entity_result.get("isError"):
             seed_text = entity_result["content"][0]["text"]
@@ -450,6 +480,8 @@ def handle_hipporag_retrieve(
             # false failure. Only surface seeds when some were actually found.
             if not seed_text.startswith("Extracted 0 entities"):
                 content.append(entity_result["content"][0])
+        else:  # K7: say that seed extraction failed instead of dropping it
+            content.append(entity_result["content"][0])
 
         for idx, result in enumerate(results, 1):
             if isinstance(result, dict):
@@ -542,7 +574,10 @@ def handle_lifecycle_status(
 ) -> Dict[str, Any]:
     """Handle lifecycle_status - Get lifecycle statistics."""
     stats = tool.lifecycle_manager.get_stage_stats()
-    return _text_result(json.dumps(stats))
+    fault = _graph_load_error(tool)
+    if fault:
+        stats = {**stats, "graph": {"status": "faulted", "error": fault}}
+    return _text_result(json.dumps(stats), bool(stats.get("error")))
 
 
 def handle_bayesian_inference(
@@ -551,6 +586,11 @@ def handle_bayesian_inference(
     """Handle bayesian_inference - Probabilistic inference."""
     query = arguments.get("query", "")
     evidence = arguments.get("evidence")
+
+    try:
+        tool.graph_service.ensure_loaded()
+    except RuntimeError as e:
+        return _text_result(str(e), True)
 
     if not query or not query.strip():
         return _text_result("No query provided", True)
@@ -659,7 +699,7 @@ def handle_unified_search(
     mode = arguments.get("mode", "execution")
     detail = arguments.get("detail", "full")
 
-    if not tool.nexus_processor:
+    if _graph_load_error(tool) or not tool.nexus_processor:
         return handle_vector_search(arguments, tool)
 
     nexus_result = tool.nexus_processor.process(
@@ -749,6 +789,11 @@ def handle_obsidian_sync(
             success_text += "\nErrors:\n" + "\n".join(
                 f"- {e}" for e in result["errors"][:5]
             )
+            more = len(result["errors"]) - 5
+            if more > 0:
+                success_text += f"\n- and {more} more failed file(s)"
+            # K5: the chunk partition covers EVERY file of this sync and is never truncated
+            success_text += "\n" + result.get("partition", "").strip()
 
         return {
             "content": [{"type": "text", "text": success_text}],
@@ -978,14 +1023,38 @@ def _text_result(text: str, is_error: bool = False) -> Dict[str, Any]:
     return {"content": [{"type": "text", "text": text}], "isError": is_error}
 
 
+# kv_get's answer for a key that is not stored. Never a stored value's reply:
+# kv_set refuses it and kv_get reports a stored copy of it as an error.
+KV_NOT_FOUND = "KEY NOT FOUND: no value is stored under this key"
+
+
 def handle_kv_get(arguments: Dict[str, Any], tool: "NexusSearchTool") -> Dict[str, Any]:
-    """Handle kv_get - read a value from the KV store."""
+    """Handle kv_get. Three answers that cannot be mistaken for each other:
+    the stored value (may be empty), KV_NOT_FOUND, or an error for a failed read."""
     key = arguments.get("key", "")
     if not key:
         return _text_result("kv_get requires a non-empty 'key'", True)
-    value = tool.kv_store.get(key)
-    # Missing key is an empty read, not an error.
-    return _text_result(value if value is not None else "", False)
+    try:
+        found, value = tool.kv_store.lookup(key)
+    except Exception as e:  # a failed read is an error, never "not found" and never empty
+        logger.error(f"kv_get read failed for key '{key}': {e}")
+        # the database's own message, ASCII-escaped and bounded: it is a diagnostic, not data
+        detail = str(e).encode("ascii", "backslashreplace").decode()[:200]
+        return _text_result(
+            f"kv_get READ FAILED ({type(e).__name__}: {detail}). The key may or may not exist.",
+            True,
+        )
+    if not found:
+        return _text_result(KV_NOT_FOUND, False)
+    if not isinstance(value, str):  # NULL in an old schema, or a BLOB: not a value this tool can return
+        return _text_result(
+            f"kv_get READ FAILED: the stored value is not text ({type(value).__name__}).", True
+        )
+    if value == KV_NOT_FOUND:
+        return _text_result(
+            "kv_get READ FAILED: the stored value equals the reserved not-found text.", True
+        )
+    return _text_result(value, False)
 
 
 def handle_kv_set(arguments: Dict[str, Any], tool: "NexusSearchTool") -> Dict[str, Any]:
@@ -993,7 +1062,13 @@ def handle_kv_set(arguments: Dict[str, Any], tool: "NexusSearchTool") -> Dict[st
     key = arguments.get("key", "")
     if not key:
         return _text_result("kv_set requires a non-empty 'key'", True)
-    ok = tool.kv_store.set(key, arguments.get("value", ""), ttl=arguments.get("ttl"))
+    value = arguments.get("value", "")
+    if value == KV_NOT_FOUND:
+        return _text_result("kv_set refuses the reserved not-found text as a value", True)
+    ok = tool.kv_store.set(key, value, ttl=arguments.get("ttl"))
+    problem = durable_ack.kv_problem(tool.kv_store, key, value) if ok else None  # K5
+    if problem:
+        return _text_result(problem, True)
     return _text_result("ok" if ok else "failed", not ok)
 
 
@@ -1004,7 +1079,11 @@ def handle_kv_delete(
     key = arguments.get("key", "")
     if not key:
         return _text_result("kv_delete requires a non-empty 'key'", True)
-    return _text_result("deleted" if tool.kv_store.delete(key) else "not found", False)
+    deleted = tool.kv_store.delete(key)
+    problem = durable_ack.kv_problem(tool.kv_store, key, None)  # K5: the key must be gone
+    if problem:
+        return _text_result(problem, True)
+    return _text_result("deleted" if deleted else "not found", False)
 
 
 def handle_context_retrieve(
@@ -1035,6 +1114,12 @@ def handle_context_retrieve(
     response = _text_result(
         "\n".join(lines) if results else "No relevant context found", len(degraded) == 3
     )
+    fault = _graph_load_error(tool)
+    if fault:
+        response["content"][0]["text"] = (
+            f"GRAPH FAULT (vector-only results): {fault}\n"
+            + response["content"][0]["text"]
+        )
     response["degraded_tiers"] = degraded
     return response
 

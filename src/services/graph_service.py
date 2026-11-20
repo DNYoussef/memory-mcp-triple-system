@@ -109,6 +109,7 @@ class GraphService:
         return self._mutate(self._node_manager.remove_node(node_id))
 
     def get_node_count(self) -> int:
+        self.ensure_loaded()
         return self._node_manager.get_node_count()
 
     # Bayesian node operations (delegate to GraphNodeManager)
@@ -167,6 +168,7 @@ class GraphService:
         return self._edge_manager.get_neighbors(node_id, relationship_type)
 
     def get_edge_count(self) -> int:
+        self.ensure_loaded()
         return self._edge_manager.get_edge_count()
 
     # Bayesian edge operations (delegate to GraphEdgeManager)
@@ -248,6 +250,11 @@ class GraphService:
         return self._query_service.get_subgraph(node_id, depth)
 
     # Persistence operations (delegate to GraphPersistence)
+    def ensure_loaded(self) -> None:
+        """Reject use of a graph whose persisted state could not be loaded."""
+        if self._persistence.load_error:
+            raise RuntimeError(self._persistence.load_error)
+
     def save_graph(self, file_path: Optional[Path] = None, force: bool = False) -> bool:
         return self._persistence.save(file_path, force=force)
 
@@ -265,6 +272,7 @@ class GraphService:
 
     def get_graph(self) -> nx.DiGraph:
         """Return underlying NetworkX graph."""
+        self.ensure_loaded()
         return self.graph
 
     def link_similar_entities(

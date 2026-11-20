@@ -130,7 +130,7 @@ class BeadComment:
         created = _parse_datetime(data.get("created_at"))
         return cls(
             author=data.get("author"),
-            body=data.get("body", ""),
+            body=data.get("body") or data.get("text") or "",  # bd 0.47 names the field "text"
             created_at=created,
         )
 
@@ -228,7 +228,9 @@ class BeadsBridge:
         """Get full task details with dependencies and comments."""
         cmd = [self._binary, "show", task_id, "--json"]
         data = await self._run_cached(cmd, cache_key=f"task:{task_id}")
-        if not isinstance(data, dict):
+        if isinstance(data, list):  # bd 0.47: show --json wraps the task in a one-element list
+            data = data[0] if len(data) == 1 else None
+        if not isinstance(data, dict) or data.get("id") != task_id:  # must BE the requested id string
             return BeadTask.empty(task_id)
         return BeadTask.from_dict(data)
 

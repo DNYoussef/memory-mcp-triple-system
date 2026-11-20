@@ -250,10 +250,9 @@ class TestExceptionHandling:
             side_effect=RuntimeError("Entity extraction failed")
         )
 
-        entities = hipporag_service._extract_query_entities("test query")
-
-        # Should return empty list on exception
-        assert entities == []
+        # K7: a broken extractor is raised to the caller, never read as "no entities"
+        with pytest.raises(RuntimeError, match="Entity extraction failed"):
+            hipporag_service._extract_query_entities("test query")
 
     def test_retrieve_exception_in_extract(self, hipporag_service):
         """Test exception handling in retrieve() during extraction."""
@@ -289,10 +288,9 @@ class TestExceptionHandling:
             side_effect=RuntimeError("Get nodes failed")
         )
 
-        results = hipporag_service.retrieve_multi_hop("test query")
-
-        # Should return empty list on exception
-        assert results == []
+        # K7: a fault is raised to the caller, never returned as an empty result
+        with pytest.raises(RuntimeError, match="Get nodes failed"):
+            hipporag_service.retrieve_multi_hop("test query")
 
     def test_multi_hop_exception_in_expansion(self, hipporag_service, graph_service):
         """Test exception handling in retrieve_multi_hop() during expansion."""
@@ -304,10 +302,9 @@ class TestExceptionHandling:
             side_effect=RuntimeError("Expansion failed")
         )
 
-        results = hipporag_service.retrieve_multi_hop("test")
-
-        # Should return empty list on exception
-        assert results == []
+        # K7: a fault is raised to the caller, never returned as an empty result
+        with pytest.raises(RuntimeError, match="Expansion failed"):
+            hipporag_service.retrieve_multi_hop("test")
 
     def test_get_query_nodes_no_entities(self, hipporag_service):
         """Test _get_query_nodes when no entities are extracted."""

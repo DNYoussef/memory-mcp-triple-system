@@ -147,7 +147,7 @@ class PPRAlgorithmsMixin:
 
         except Exception as e:
             logger.error(f"Degree centrality fallback failed: {e}")
-            return {}
+            raise
 
     def _validate_nodes(self, nodes: List[str]) -> List[str]:
         """

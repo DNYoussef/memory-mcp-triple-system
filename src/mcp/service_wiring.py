@@ -214,8 +214,7 @@ class NexusSearchTool:
 
         # Load existing graph if present
         graph_file = data_dir / "graph.json"
-        if graph_file.exists():
-            self.graph_service.load_graph(graph_file)
+        if graph_file.exists() and self.graph_service.load_graph(graph_file):
             logger.info(
                 f"Loaded existing graph: {self.graph_service.get_node_count()} nodes"
             )
@@ -420,13 +419,14 @@ class NexusSearchTool:
         self, query: str, limit: int = 5, mode: str = "execution"
     ) -> tuple[List[Dict[str, Any]], List[str]]:
         """Execute search and return request-local degraded tiers."""
-        if self.nexus_processor:
-            try:
+        try:
+            self.graph_service.ensure_loaded()
+            if self.nexus_processor:
                 result, degraded = self._execute_nexus(query, mode, limit)
                 logger.info(f"NexusProcessor success: {len(result)} results")
                 return result, degraded
-            except Exception as e:
-                logger.warning(f"NexusProcessor failed, falling back: {e}")
+        except Exception as e:
+            logger.warning(f"NexusProcessor failed, falling back: {e}")
 
         logger.info("Using fallback VectorSearchTool")
         return self.vector_search_tool.execute(query, limit), ["bayesian", "hipporag"]

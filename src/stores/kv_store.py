@@ -15,7 +15,7 @@ import threading
 from contextlib import contextmanager
 from datetime import datetime, timedelta
 from pathlib import Path
-from typing import Optional, List, Dict, Any
+from typing import Optional, List, Dict, Any, Tuple
 from loguru import logger
 
 
@@ -219,31 +219,43 @@ class KVStore:
         Returns:
             Value if found and not expired, None otherwise
 
+        A failed read also returns None here (logged). Callers that must tell
+        a missing key from a failed read use lookup().
+
         NASA Rule 10: 30 LOC (<=60)
         """
         try:
-            with self._transaction() as cursor:
-                cursor.execute(
-                    "SELECT value, expires_at FROM kv_store WHERE key = ?", (key,)
-                )
-                row = cursor.fetchone()
-
-                if not row:
-                    return None
-
-                # Check if expired
-                if row["expires_at"]:
-                    expires_at = datetime.fromisoformat(row["expires_at"])
-                    if datetime.now() > expires_at:
-                        # Lazy cleanup: delete expired entry
-                        cursor.execute("DELETE FROM kv_store WHERE key = ?", (key,))
-                        return None
-
-                return row["value"]
-
+            return self.lookup(key)[1]
         except sqlite3.Error as e:
             logger.error(f"KV get failed for key '{key}': {e}")
             return None
+
+    def lookup(self, key: str) -> Tuple[bool, Optional[str]]:
+        """
+        Read a key and say whether it exists.
+
+        Returns (True, value) for a stored key, (False, None) for a missing
+        or expired one. A read that fails RAISES; it is never reported as a
+        missing key.
+        """
+        with self._transaction() as cursor:
+            cursor.execute(
+                "SELECT value, expires_at FROM kv_store WHERE key = ?", (key,)
+            )
+            row = cursor.fetchone()
+
+            if not row:
+                return False, None
+
+            # Check if expired
+            if row["expires_at"]:
+                expires_at = datetime.fromisoformat(row["expires_at"])
+                if datetime.now() > expires_at:
+                    # Lazy cleanup: delete expired entry
+                    cursor.execute("DELETE FROM kv_store WHERE key = ?", (key,))
+                    return False, None
+
+            return True, row["value"]
 
     def set(self, key: str, value: str, ttl: Optional[int] = None) -> bool:
         """
@@ -330,7 +342,7 @@ class KVStore:
             logger.error(f"KV delete failed for key '{key}': {e}")
             return False
 
-    def keys(self, prefix: str = "") -> List[str]:
+    def keys(self, prefix: str = "", strict: bool = False) -> List[str]:
         """
         List all keys with optional prefix filter.
 
@@ -356,11 +368,13 @@ class KVStore:
 
         except sqlite3.Error as e:
             logger.error(f"KV list_keys failed: {e}")
+            if strict:  # K7: callers that count keys must not read a failure as zero
+                raise
             return []
 
-    def list_keys(self, prefix: str = "") -> List[str]:
+    def list_keys(self, prefix: str = "", strict: bool = False) -> List[str]:
         """Backwards-compatible alias for keys()."""
-        return self.keys(prefix)
+        return self.keys(prefix, strict)
 
     def get_json(self, key: str) -> Optional[Dict[str, Any]]:
         """

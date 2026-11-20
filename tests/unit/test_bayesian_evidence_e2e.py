@@ -26,7 +26,7 @@ def _real_tool():
     from src.bayesian import NetworkBuilder, ProbabilisticQueryEngine
 
     builder = NetworkBuilder(max_nodes=1000)
-    gs = types.SimpleNamespace(graph=_graph())
+    gs = types.SimpleNamespace(graph=_graph(), ensure_loaded=lambda: None)
     return types.SimpleNamespace(
         graph_service=gs,
         _build_bayesian_network=lambda g: builder.build_network(g.graph),

@@ -373,11 +373,13 @@ def get_graph_service() -> GraphService:
                 graph_path = os.path.join(data_dir, "graph.json")
                 if os.path.exists(graph_path):
                     _graph_service.load_graph(graph_path)
+    _graph_service.ensure_loaded()
     return _graph_service
 
 
 def get_graph_query_engine() -> GraphQueryEngine:
     """Lazy initialize GraphQueryEngine."""
+    get_graph_service().ensure_loaded()
     global _graph_query_engine
     if _graph_query_engine is None:
         with _graph_query_engine_lock:

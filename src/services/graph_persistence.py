@@ -38,6 +38,8 @@ class GraphPersistence:
         self._lock = threading.RLock()
         # P2-3: Dirty flag for incremental persistence
         self._dirty = False
+        self.load_error: Optional[str] = None
+        self._load_error_path: Optional[Path] = None
 
     def mark_dirty(self) -> None:
         """Mark graph as modified, requiring persistence on next save."""
@@ -47,6 +49,9 @@ class GraphPersistence:
         """Save graph to JSON file. Thread-safe. Skips write if not dirty."""
         # MEM-005: Acquire lock before file operations
         with self._lock:
+            if self.load_error:
+                logger.error(f"Graph save refused: {self.load_error}")
+                return False
             if not force and not self._dirty:
                 logger.debug("Graph not dirty, skipping save")
                 return True
@@ -78,6 +83,12 @@ class GraphPersistence:
                 else:
                     file_path = Path(file_path)
 
+                file_path = file_path.resolve()
+                # Only reloading the failed path can release the write guard.
+                if self.load_error and file_path != self._load_error_path:
+                    logger.error(f"Graph load refused: {self.load_error}")
+                    return None
+
                 if not file_path.exists():
                     logger.warning(f"File not found: {file_path}")
                     return None
@@ -86,8 +97,13 @@ class GraphPersistence:
                     data = json.load(f)
 
                 loaded_graph = nx.node_link_graph(data, directed=True)
+                self.load_error = None
+                self._load_error_path = None
                 logger.info(f"Loaded graph from {file_path}")
                 return loaded_graph
             except Exception as e:
-                logger.error(f"Load failed: {e}")
+                if not self.load_error:
+                    self.load_error = f"Graph load failed for {file_path}: {e}"
+                    self._load_error_path = file_path
+                logger.error(self.load_error)
                 return None

@@ -14,8 +14,6 @@ from loguru import logger
 
 # Fix Windows encoding issues before importing sentence_transformers
 os.environ["PYTHONIOENCODING"] = "utf-8"
-os.environ["HF_HUB_OFFLINE"] = "0"
-os.environ["TRANSFORMERS_OFFLINE"] = "0"
 os.environ["WANDB_DISABLED"] = "true"
 os.environ["WANDB_MODE"] = "disabled"
 os.environ["WANDB_SILENT"] = "true"

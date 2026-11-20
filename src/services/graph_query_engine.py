@@ -105,7 +105,7 @@ class GraphQueryEngine(PPRAlgorithmsMixin):
             return self._ppr_fallback(query_nodes, personalization, alpha)
         except Exception as e:
             logger.error(f"PPR execution failed: {e}")
-            return self._degree_centrality_fallback(query_nodes)
+            raise
 
     # ISS-005 FIX: PPR helper methods extracted to PPRAlgorithmsMixin:
     # - _ppr_fallback, _degree_centrality_fallback, _validate_nodes, _create_personalization_vector
@@ -259,7 +259,7 @@ class GraphQueryEngine(PPRAlgorithmsMixin):
 
         except Exception as e:
             logger.error(f"Multi-hop search failed: {e}")
-            return {"entities": [], "paths": {}, "distances": {}}
+            raise
 
     def _init_bfs(self, start_nodes: List[str]) -> BFSContext:
         """
@@ -508,7 +508,7 @@ class GraphQueryEngine(PPRAlgorithmsMixin):
 
         except Exception as e:
             logger.error(f"retrieve_multi_hop failed: {e}")
-            return []
+            raise
 
     def query(
         self, query: str, max_hops: int = 3, top_k: int = 10

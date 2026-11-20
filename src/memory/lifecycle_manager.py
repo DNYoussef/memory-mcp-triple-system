@@ -26,6 +26,7 @@ from loguru import logger
 from .stage_transitions import StageTransitionsMixin
 from .consolidation import ConsolidationMixin
 from ._mutation_lock import guarded_mutation
+from ..stores import durable_ack
 
 # Archival keeps ONLY the summary (the chunk is deleted from the vector store),
 # so this budget is the bound on irreversible loss. A document within budget is
@@ -253,6 +254,11 @@ class MemoryLifecycleManager(StageTransitionsMixin, ConsolidationMixin):
         )
 
         self.vector_indexer.collection.update(ids=[chunk_id], metadatas=[metadata])
+        problem = durable_ack.update_problem(  # K5
+            self.vector_indexer, [chunk_id], metadatas=[metadata]
+        )
+        if problem:
+            raise durable_ack.Unverified(problem)
 
     def _cleanup_archived_keys(self, chunk_id: str):
         """Clean up KV store keys."""
@@ -306,7 +312,7 @@ class MemoryLifecycleManager(StageTransitionsMixin, ConsolidationMixin):
     # consolidate_similar, _get_active_chunks, _find_and_merge_similar,
     # _merge_chunk_pair, _calculate_similarity, _merge_chunks
 
-    def get_stage_stats(self) -> Dict[str, int]:
+    def get_stage_stats(self) -> Dict[str, Any]:
         """
         Get statistics for each lifecycle stage.
 
@@ -334,22 +340,20 @@ class MemoryLifecycleManager(StageTransitionsMixin, ConsolidationMixin):
                 stats[stage] = len(chunks.get("ids", []))
         except Exception as e:
             logger.error(f"Failed to query vector store: {e}")
+            stats["error"] = f"vector store query failed: {e}"
 
         # Count archived and rehydratable (in KV store)
         # KVStore exposes list_keys(prefix), not keys()
-        archived_keys = [
-            key
-            for key in self.kv_store.list_keys("archived:")
-            if key.startswith("archived:") and ":metadata" not in key
-        ]
-        stats["archived"] = len(archived_keys)
-
-        rehydratable_keys = [
-            key
-            for key in self.kv_store.list_keys("rehydratable:")
-            if key.startswith("rehydratable:") and ":metadata" not in key
-        ]
-        stats["rehydratable"] = len(rehydratable_keys)
+        try:
+            for stage in ["archived", "rehydratable"]:
+                stats[stage] = len([
+                    key
+                    for key in self.kv_store.list_keys(f"{stage}:", strict=True)
+                    if key.startswith(f"{stage}:") and ":metadata" not in key
+                ])
+        except Exception as e:
+            logger.error(f"Failed to query KV store: {e}")
+            stats["error"] = f"KV store query failed: {e}"
 
         stats["total"] = sum(
             [
