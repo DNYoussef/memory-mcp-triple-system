@@ -1,8 +1,9 @@
-# Memory worker lock, laneC step 1A (CUDA): the exact distribution set of work/p1a/venv, the environment the
-# 1A gate passes in. Python 3.12.5 (64-bit). Install into a fresh venv with:
-#   python -m pip install --no-deps -r <this file>  &&  python -m pip check
-# --no-deps: every distribution is pinned here, so nothing is resolved. torch/torchvision come from the cu129
-# index (the +cu129 local versions exist only there). wt-p1a/requirements.txt is byte-identical to this file.
+# Memory worker lock, laneC step 1A (CUDA): the distribution set of work/p1a/venv, the environment the 1A gate
+# passes in, except fastapi 0.104.1 -> 0.108.0 and starlette 0.27.0 -> 0.29.0 (fastapi 0.104.1 requires
+# anyio<4, and huggingface_hub -> httpx2 requires anyio>=4.10). Python 3.12.5 (64-bit). Every distribution is
+# pinned and the set is dependency-consistent, so a plain install resolves to exactly this set:
+#   python -m pip install -r requirements.txt  &&  python -m pip check
+# torch/torchvision come from the cu129 index (the +cu129 local versions exist only there).
 --extra-index-url https://download.pytorch.org/whl/cu129
 aiofiles==23.2.1
 aiohappyeyeballs==2.6.1
@@ -33,7 +34,7 @@ cymem==2.0.11
 distro==1.9.0
 durationpy==0.10
 en_core_web_sm @ https://github.com/explosion/spacy-models/releases/download/en_core_web_sm-3.8.0/en_core_web_sm-3.8.0-py3-none-any.whl
-fastapi==0.104.1
+fastapi==0.108.0
 filelock==3.20.0
 Flask==3.0.3
 flatbuffers==25.9.23
@@ -145,7 +146,7 @@ spacy==3.8.11
 spacy-legacy==3.0.12
 spacy-loggers==1.0.5
 srsly==2.5.1
-starlette==0.27.0
+starlette==0.29.0
 statsmodels==0.14.5
 stevedore==5.5.0
 sympy==1.14.0
