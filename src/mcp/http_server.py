@@ -538,13 +538,16 @@ REQUIRED_TAGS = ["who", "when", "project", "why"]
 
 
 def _normalize_metadata(metadata: Dict[str, Any]) -> Dict[str, Any]:
+    # 1C r3: an uppercase alias is folded only when it agrees. A conflicting one is kept, so the ingestion service
+    # refuses it (CONTRACT identity: conflicting differently cased keys are invalid), as it does on stdio.
     normalized = dict(metadata)
     for tag in REQUIRED_TAGS:
         upper = tag.upper()
         if upper in normalized:
             if tag not in normalized:
                 normalized[tag] = normalized[upper]
-            normalized.pop(upper, None)
+            if normalized[tag] == normalized[upper]:
+                normalized.pop(upper)
     return normalized
 
 
