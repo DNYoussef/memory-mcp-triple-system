@@ -36,17 +36,23 @@ def get_tool_definitions() -> List[Dict[str, Any]]:
     ]
 
 
+def _nullable(kind: str, description: str, **extra: Any) -> Dict[str, Any]:
+    """1D: an optional argument the handler treats as absent when it is null. The front validates arguments
+    against this schema before the handler runs, so null must be allowed here (anyOf, never a list-valued type)."""
+    return {"anyOf": [{"type": kind}, {"type": "null"}], "description": description, **extra}
+
+
 def _search_filter_properties() -> Dict[str, Any]:
     """1D: optional metadata filters, applied before Nexus ranks anything (exact values, AND together)."""
-    exact = "exact value; filters AND together and are applied before ranking"
+    exact = "exact value; filters AND together and are applied before ranking; null = absent"
     return {
-        "project": {"type": "string", "description": f"Optional: only memories that belong to this project ({exact}; "
-                    "a note with several projects matches each of them)"},
-        "bead": {"type": "string", "description": f"Optional: only memories tagged with this task id ({exact})"},
-        "who": {"type": "string", "description": f"Optional: only memories whose who tag is this ({exact})"},
-        "when": {"type": "string", "description": f"Optional: only memories whose caller-supplied when tag is this ({exact})"},
-        "offset": {"type": "integer", "description": "Optional: skip this many ranked results (pagination, 0 to 1000)",
-                   "default": 0},
+        "project": _nullable("string", f"Optional: only memories that belong to this project ({exact}; "
+                             "a note with several projects matches each of them)"),
+        "bead": _nullable("string", f"Optional: only memories tagged with this task id ({exact})"),
+        "who": _nullable("string", f"Optional: only memories whose who tag is this ({exact})"),
+        "when": _nullable("string", f"Optional: only memories whose caller-supplied when tag is this ({exact})"),
+        "offset": _nullable("integer", "Optional: skip this many ranked results (pagination, 0 to 1000; "
+                            "null = absent)", default=0),
     }
 
 
@@ -219,11 +225,10 @@ def _hipporag_retrieve_tool() -> Dict[str, Any]:
             "type": "object",
             "properties": {
                 "query": {"type": "string", "description": "Query text"},
-                "bead": {"type": "string", "description": "Optional: a task id; switches to task recall"},
-                "project": {
-                    "type": "string",
-                    "description": "Optional, with bead: only memories of this project (omit for every project)",
-                },
+                "bead": _nullable("string", "Optional: a task id; switches to task recall (null = absent)"),
+                "project": _nullable(
+                    "string", "Optional, with bead: only memories of this project (omit or null for every project)"
+                ),
                 "max_hops": {
                     "type": "integer",
                     "description": "Optional, with bead: entity-to-entity hops to follow (0 to 10)",
@@ -352,13 +357,10 @@ def _beads_query_tasks_tool() -> Dict[str, Any]:
                 },
                 "assignee": {"type": "string", "description": "Filter by assignee"},
                 "label": {
-                    "anyOf": [{"type": "string"}, {"type": "array", "items": {"type": "string"}}],
-                    "description": "Optional: filter by label; a list means the task must have ALL of them",
+                    "anyOf": [{"type": "string"}, {"type": "array", "items": {"type": "string"}}, {"type": "null"}],
+                    "description": "Optional: filter by label; a list means the task must have ALL of them (null = absent)",
                 },
-                "parent": {
-                    "type": "string",
-                    "description": "Optional: only children of this parent task id",
-                },
+                "parent": _nullable("string", "Optional: only children of this parent task id (null = absent)"),
                 "limit": {
                     "type": "integer",
                     "description": "Max tasks to return",
