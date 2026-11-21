@@ -257,7 +257,8 @@ def handle_memory_store(
 
         # The reply keeps its "Stored memory: " start for every success, a verified repeat included: the hooks'
         # success parser (hooks/post_tool_handler.py) keys on it.
-        tagging_info = f"Tagged: WHO={enriched_metadata['agent_name']}, PROJECT={enriched_metadata['project']}"
+        # 1C r3: the project the store recorded (a JSON array string), not the display default of the tagging
+        tagging_info = f"Tagged: WHO={enriched_metadata['agent_name']}, PROJECT={_recorded_project(result)}"
         lifecycle_info = f"Lifecycle: {result.get('lifecycle_tier', 'hot')}"
         chunk_info = f"Chunks: {', '.join(result.get('chunk_ids', []))}"
         repeat_info = "\nStatus: already stored (verified, nothing changed)" if result.get("status") == "already_stored" else ""
@@ -275,6 +276,16 @@ def handle_memory_store(
 
     except Exception as e:
         return _text_result(f"Memory store error: {e}", True)
+
+
+def _recorded_project(result: Dict[str, Any]) -> str:
+    """The project labels the ingestion service stored for this note, comma-joined."""
+    stored = (result.get("metadata") or {}).get("project")
+    try:
+        labels = json.loads(stored) if isinstance(stored, str) else stored
+    except ValueError:
+        labels = stored
+    return ",".join(map(str, labels)) if isinstance(labels, list) else str(labels)
 
 
 def _get_ingestion_service(tool: "NexusSearchTool"):
