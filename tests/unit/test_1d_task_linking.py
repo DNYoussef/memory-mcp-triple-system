@@ -76,6 +76,9 @@ def test_eligible_ids_sorted_and_fail_closed():
 def test_empty_reason():
     assert mf.empty_reason({"project": "x"}, 0) == "No memories match the filter (project=x) for this query."
     assert mf.empty_reason(None, 20) == "No results at offset 20."
+    # an explicit offset 0 and no filter: no empty "filter ()" in the reason
+    assert mf.empty_reason(None, 0) == "No results for this query."
+    assert mf.empty_reason({}, 0) == "No results for this query."
 
 
 # ------------------------------------------------------------------ retrieve_from_task

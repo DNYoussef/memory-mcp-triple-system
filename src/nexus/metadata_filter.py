@@ -59,5 +59,7 @@ def eligible_ids(indexer: Any, filters: Dict[str, str]) -> List[str]:
 def empty_reason(filters: Optional[Dict[str, str]], offset: int) -> str:
     if offset:
         return f"No results at offset {offset}."
-    shown = ", ".join(f"{k}={v}" for k, v in (filters or {}).items())
+    if not filters:
+        return "No results for this query."
+    shown = ", ".join(f"{k}={v}" for k, v in filters.items())
     return f"No memories match the filter ({shown}) for this query."
