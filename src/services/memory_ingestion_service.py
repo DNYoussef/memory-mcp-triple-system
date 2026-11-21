@@ -225,11 +225,26 @@ class MemoryIngestionService:
             "text_length": len(text),
             "metadata": first,
             "lifecycle_tier": first.get("lifecycle_tier", "hot"),
+            "entities": self._entity_stats(plan),
             "elapsed_ms": round((time.monotonic() - t0) * 1000, 1),
         }
         if complete:
             reply["resolutions"] = found["resolutions"]
         return reply
+
+    @staticmethod
+    def _entity_stats(plan: Dict[str, Any]) -> Dict[str, Any]:
+        """The reply's entity counts (the pre-1C shape), from the frozen plan: the same for a first write and a
+        verified repeat. Per chunk: its entity targets and its edges, summed; entity types in first-seen order."""
+        stats: Dict[str, Any] = {"entities_added": 0, "relationships_created": 0, "entity_types": []}
+        for chunk in plan["chunks"]:
+            entities = [n for n in chunk["graph"]["nodes"] if n["id"] != chunk["id"] and n.get("type") == "entity"]
+            stats["entities_added"] += len(entities)
+            stats["relationships_created"] += len(chunk["graph"]["edges"])
+            for node in entities:
+                if node.get("entity_type") and node["entity_type"] not in stats["entity_types"]:
+                    stats["entity_types"].append(node["entity_type"])
+        return stats
 
     def _store(self) -> idem_v2.IdemStore:
         store = idem_v2.IdemStore.for_indexer(self._indexer, self._kv_store)
