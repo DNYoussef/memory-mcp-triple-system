@@ -127,8 +127,10 @@ class MemoryIngestionService:
     def _verify_injected_query(self, vector, collection) -> None:
         """The query checks for an injected embedder (1C r3, Keel F3). The query vector must be finite, nonzero,
         as wide as the active generation's vectors and unit length when that spec declares it; the embedder must be
-        the active generation's (full spec); the collection must be recorded for exactly that model, revision and
-        width. An unrecorded collection is accepted only while it is empty, as in 1A. Refusals are 1A errors."""
+        the active generation's (full spec); the collection must be the active generation's and recorded for exactly
+        that model, revision and width (unrecorded: only while empty, as in 1A). Before any v2 write there is no
+        manifest and nothing records the vectors (frozen gate F queries such a store): then an unrecorded collection
+        is accepted when the query is as wide as its stored vectors. Refusals are 1A errors."""
         values = [float(x) for x in (vector.tolist() if hasattr(vector, "tolist") else vector)]
         problem = idem_v2.vector_problem(values)
         if problem:
@@ -138,6 +140,9 @@ class MemoryIngestionService:
             manifest = store.manifest() if store is not None else None
         except Uncertain as e:
             raise CollectionModelMismatchError(f"query refused: {e}") from None
+        if manifest and collection.name != manifest["collection"]:
+            raise CollectionModelMismatchError(f"collection '{collection.name}' is not the active generation's "
+                                               f"{manifest['collection']}")
         spec = manifest["spec"] if manifest else idem_v2.embedder_spec(self._embedder, len(values))
         if manifest and idem_v2.canonical(idem_v2.embedder_spec(self._embedder, spec["dimension"])) != idem_v2.canonical(spec):
             raise CollectionModelMismatchError(f"this service's embedder is not the active generation's "
@@ -155,9 +160,14 @@ class MemoryIngestionService:
         have = {k: meta.get(k) for k in want}
         if have == want:
             return
-        if any(v is not None for v in have.values()) or collection.count():
+        if any(v is not None for v in have.values()) or (manifest and collection.count()):
             raise CollectionModelMismatchError(f"collection '{collection.name}' is recorded for {have}; "
                                                f"this service's embedder is {want}")
+        if not manifest:  # no v2 store yet: the stored vectors' width is the only record there is
+            sample = collection.get(limit=1, include=["embeddings"]).get("embeddings")
+            if sample is not None and len(sample) and len(sample[0]) != len(values):
+                raise EmbeddingDimensionError(f"query vector has {len(values)} components; the stored vectors "
+                                              f"{len(sample[0])}")
 
     def _idem_checkpoint(self, step: str, chunk_id: Optional[str] = None) -> None:
         """Post-durability boundary hook (CONTRACT crash hook), called inside the mutation lock. No-op here."""
