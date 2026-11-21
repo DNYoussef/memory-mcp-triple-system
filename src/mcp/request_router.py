@@ -473,10 +473,12 @@ def handle_entity_extraction(
 def handle_hipporag_retrieve(
     arguments: Dict[str, Any], tool: "NexusSearchTool"
 ) -> Dict[str, Any]:
-    """Handle hipporag_retrieve - Full HippoRAG pipeline."""
+    """Handle hipporag_retrieve - Full HippoRAG pipeline. With bead: multi-hop task recall (1D)."""
     query = arguments.get("query", "")
     limit = arguments.get("limit", 10)
     mode = arguments.get("mode", "execution")
+    if any(arguments.get(k) is not None for k in ("bead", "project", "max_hops")):
+        return _task_recall(arguments, tool)
 
     try:
         tool.graph_service.ensure_loaded()
@@ -532,6 +534,54 @@ def handle_hipporag_retrieve(
         }
     except Exception as e:
         return _text_result(f"HippoRAG error: {e}", True)
+
+
+def _task_recall(arguments: Dict[str, Any], tool: "NexusSearchTool") -> Dict[str, Any]:
+    """hipporag_retrieve(bead=...): the task's memories found by their bead tag, then the memories that mention
+    the entities those memories mention (HippoRagService.retrieve_from_task; no task or project graph nodes).
+    project=None searches every project. query is not used."""
+    bead, project = arguments.get("bead"), arguments.get("project")
+    max_hops, limit = arguments.get("max_hops", 1), arguments.get("limit", 10)
+    if bead is None:
+        return _text_result("invalid task recall: project and max_hops need bead (a task id)", True)
+    if getattr(tool, "hipporag_service", None) is None:
+        return _text_result("Task recall unavailable: HippoRAG service not initialized", True)
+    try:
+        got = tool.hipporag_service.retrieve_from_task(
+            bead, tool.vector_search_tool.indexer, project=project, max_hops=max_hops, top_k=limit
+        )
+    except Exception as e:
+        return _text_result(f"HippoRAG error: {e}", True)
+    if got["status"] == "invalid":
+        return _text_result(
+            "invalid task recall arguments: bead is a task id without whitespace or control characters, project "
+            "one nonblank string (omit it for every project), max_hops an integer >= 0, limit an integer > 0",
+            True,
+        )
+    seeds, results = set(got["seed_ids"]), got["results"]
+    scope = f"project {project}" if project is not None else "all projects"
+    content = [{"type": "text", "text": f"=== Task recall: {bead} ({scope}, max_hops={max_hops}) ===\n"}]
+    if not seeds:
+        content.append({"type": "text", "text": f"No memories are tagged with task {bead} in {scope}."})
+    elif len(results) < limit and all(r["chunk_id"] in seeds for r in results):
+        content.append({"type": "text", "text": (
+            "Multi-hop found no other memories: no other eligible memory mentions an entity that the task's "
+            "memories mention.")})
+    if got["status"] == "degraded":
+        content.append({"type": "text", "text": (
+            "DEGRADED: a task memory has no graph node, so multi-hop from it was not possible; "
+            "the task's own memories are still listed.")})
+    for idx, r in enumerate(results, 1):
+        tier = "task" if r["chunk_id"] in seeds else "hipporag"
+        content.append({
+            "type": "text",
+            "text": f"\nResult {idx} [{tier}] (score: {r['score']:.4f}):\n{str(r['text'])[:300]}...\n",
+        })
+    return {
+        "content": content,
+        "isError": False,
+        "degraded_tiers": ["hipporag"] if got["status"] == "degraded" else [],
+    }
 
 
 def handle_detect_mode(

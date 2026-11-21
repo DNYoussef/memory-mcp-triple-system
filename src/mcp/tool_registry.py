@@ -210,11 +210,24 @@ def _hipporag_retrieve_tool() -> Dict[str, Any]:
     return {
         "name": "hipporag_retrieve",
         "version": REGISTRY_VERSION,
-        "description": "Full HippoRAG pipeline: entity extraction + graph query + ranking",
+        "description": (
+            "Full HippoRAG pipeline: entity extraction + graph query + ranking. With bead: task recall, the memories "
+            "tagged with that task plus the memories that mention the same entities (query is then not used)"
+        ),
         "inputSchema": {
             "type": "object",
             "properties": {
                 "query": {"type": "string", "description": "Query text"},
+                "bead": {"type": "string", "description": "Optional: a task id; switches to task recall"},
+                "project": {
+                    "type": "string",
+                    "description": "Optional, with bead: only memories of this project (omit for every project)",
+                },
+                "max_hops": {
+                    "type": "integer",
+                    "description": "Optional, with bead: entity-to-entity hops to follow",
+                    "default": 1,
+                },
                 "limit": {
                     "type": "integer",
                     "description": "Number of results",
