@@ -167,7 +167,7 @@ class StageTransitionsMixin:
                 try:
                     self._v2_transact("archive", {chunk_id: None},
                                       {f"archived:{chunk_id}": {"text": full_text, "metadata": metadata}},
-                                      {chunk_id: idem_v2.marker(chunk_id, "archived", [])}, [metadata])
+                                      self._v2_lineage(chunk_id, metadata, "archived"), [metadata])
                     archived_count += 1
                 except Exception as e:
                     logger.error(f"Failed to archive v2 chunk {chunk_id}: {e}")
@@ -281,12 +281,13 @@ class StageTransitionsMixin:
 
     # ---------------------------------------------------------- 1C: v2 rows (journaled, with lineage)
     def _v2_restage(self, chunk_id: str, operation: str, state: str, metadata: Dict) -> None:
-        """Change a v2 row's lifecycle metadata in place (its vector and text are unchanged)."""
+        """Change a v2 row's lifecycle metadata in place (its vector and text are unchanged). A survivor's
+        originals keep their 'consolidated' lineage (F4); the stage lives on the survivor row."""
         row = self._v2_row(chunk_id)
         metadata = {**row["metadata"], **metadata}
         self._v2_transact(operation, {chunk_id: {"text": row["text"], "metadata": metadata,
                                                  "embedding": row["embedding"]}},
-                          {}, {chunk_id: idem_v2.marker(chunk_id, state, [chunk_id])}, [metadata])
+                          {}, self._v2_lineage(chunk_id, metadata, state), [metadata])
 
     def _v2_make_rehydratable(self, chunk_id: str, threshold: int) -> int:
         try:
@@ -298,7 +299,7 @@ class StageTransitionsMixin:
             if float(archived_at_ts) >= cutoff:
                 return 0
             self._v2_transact("cold", {}, {f"rehydratable:{chunk_id}": held, f"archived:{chunk_id}": None},
-                              {chunk_id: idem_v2.marker(chunk_id, "rehydratable", [])}, [held["metadata"]])
+                              self._v2_lineage(chunk_id, held["metadata"], "rehydratable"), [held["metadata"]])
             return 1
         except Exception as e:
             logger.error(f"Not moving v2 chunk {chunk_id} to rehydratable: {e}")
@@ -314,18 +315,18 @@ class StageTransitionsMixin:
         state = mark["state"] if mark else None
         if state not in idem_v2.KV_STATES:
             raise ValueError(f"{original_id} is not archived (lineage state {state})")
-        held = self._idem.kv_json(f"{state}:{original_id}")
+        target = mark.get("via", original_id)  # F4: an original merged into a survivor comes back as the survivor
+        held = self._idem.kv_json(f"{state}:{target}")
         if held is None:
-            raise ValueError(f"{original_id}: {state} representation missing")
+            raise ValueError(f"{original_id}: {state} representation {target} missing")
         vector = self._v2_document_vector(held["text"])
         now = datetime.utcnow()
         metadata = dict(held["metadata"])
         metadata.pop("score_multiplier", None)
         metadata.update(stage="active", last_accessed=now.isoformat(), last_accessed_ts=now.timestamp(),
                         rehydrated_at=now.isoformat(), rehydrated_at_ts=now.timestamp())
-        self._v2_transact("rehydrate", {original_id: {"text": held["text"], "metadata": metadata, "embedding": vector}},
-                          {f"{state}:{original_id}": None},
-                          {original_id: idem_v2.marker(original_id, "active", [original_id])}, [metadata])
+        self._v2_transact("rehydrate", {target: {"text": held["text"], "metadata": metadata, "embedding": vector}},
+                          {f"{state}:{target}": None}, self._v2_lineage(target, metadata, "active"), [metadata])
         return True
 
     @staticmethod

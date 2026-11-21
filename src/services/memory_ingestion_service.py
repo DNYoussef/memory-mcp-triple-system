@@ -339,7 +339,7 @@ class MemoryIngestionService:
             state, current = (mk["state"] if mk else "active"), currents[cid]
             row = rows.get(current) if current else None
             if state in KV_STATES:
-                held = store.kv_json(f"{state}:{cid}")
+                held = store.kv_json(store.held_key(cid, mk))
                 if (cid in rows or held is None or entry["values"] is not None or entry["state"] != state
                         or idem_v2.sha256(held["text"]) != entry["text_sha256"]):
                     raise Uncertain(f"{state} representation of {cid} differs from its lineage")

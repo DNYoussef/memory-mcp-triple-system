@@ -136,18 +136,28 @@ class ConsolidationMixin:
         similarity: float,
     ):
         """Merge two similar chunks."""
+        v2 = idem_v2.is_v2(id1) or idem_v2.is_v2(id2)
+        if v2 and not idem_v2.is_v2(id1):
+            # 1C r2 (Keel F4): a mixed legacy/v2 merge keeps the v2 row, so every later transition of the
+            # merged content runs through the journal with lineage (a legacy archive would keep a summary only)
+            id1, id2, doc1, doc2, meta1, meta2 = id2, id1, doc2, doc1, meta2, meta1
         merged_text, merged_metadata = self._merge_chunks(doc1, doc2, meta1, meta2)
         # Chroma takes scalar metadata only: the merged tag list is stored as JSON, like every other write
         merged_metadata = VectorIndexer.sanitize_metadata(merged_metadata)
-        if idem_v2.is_v2(id1) or idem_v2.is_v2(id2):
-            # 1C: one journaled transaction; both originals' lineage points at the survivor
+        if v2:
+            # 1C: one journaled transaction. The survivor lists every original it now holds (both rows' members,
+            # so a repeated merge loses none) and every original's lineage points at it.
+            members = {**self._v2_members(id1, meta1), **self._v2_members(id2, meta2)}
+            merged_metadata["v2_members"] = idem_v2.canonical(dict(sorted(members.items())))
             vector = self._v2_document_vector(merged_text)
             self._v2_transact(
                 "consolidate",
                 {id1: {"text": merged_text, "metadata": merged_metadata, "embedding": vector}, id2: None},
-                {f"consolidated:{id2}": {"survivor": id1, "text_sha256": idem_v2.sha256(merged_text)}},
-                {cid: idem_v2.marker(cid, "consolidated", [id1]) for cid in (id1, id2) if idem_v2.is_v2(cid)},
-                [meta1, meta2],
+                # every merged-away original names the CURRENT survivor (a record from an earlier merge is replaced)
+                {f"consolidated:{cid}": {"survivor": id1, "text_sha256": idem_v2.sha256(merged_text)}
+                 for cid in sorted((set(members) | {id2}) - {id1})},
+                {cid: idem_v2.marker(cid, "consolidated", [id1]) for cid in members},
+                [meta1, meta2, merged_metadata],
             )
             logger.debug(f"Consolidated {id2} into {id1} (similarity: {similarity:.2f})")
             return

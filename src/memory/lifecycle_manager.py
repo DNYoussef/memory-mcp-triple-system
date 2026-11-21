@@ -115,9 +115,44 @@ class MemoryLifecycleManager(StageTransitionsMixin, ConsolidationMixin):
         """One journaled v2 transition. metadatas: the rows' metadata, naming the notes whose sidecars change."""
         if self._idem is None:
             raise RuntimeError("v2 row without a receipt directory; not transitioned")
-        notes = sorted({m["v2_note_key"] for m in metadatas if isinstance(m, dict) and m.get("v2_note_key")})
-        self._idem.transact({"operation": operation, "rows": rows, "kv": kv, "markers": markers, "notes": notes},
-                            self._idem_checkpoint_now)
+        notes = set()
+        for m in metadatas:  # F4: every original a survivor holds has a sidecar entry bound to it
+            if isinstance(m, dict):
+                notes.update(self._v2_members("", m).values())
+                if m.get("v2_note_key"):
+                    notes.add(m["v2_note_key"])
+        self._idem.transact({"operation": operation, "rows": rows, "kv": kv, "markers": markers,
+                             "notes": sorted(notes)}, self._idem_checkpoint_now)
+
+    @staticmethod
+    def _v2_members(row_id: str, metadata: Dict[str, Any]) -> Dict[str, str]:
+        """{original chunk id: its note key} for every v2 original whose content this row holds. A consolidation
+        survivor lists them in v2_members; any other v2 row holds only itself."""
+        raw = (metadata or {}).get("v2_members")
+        if raw is not None:
+            members = json.loads(raw) if isinstance(raw, str) else raw
+            if not isinstance(members, dict) or not all(
+                    idem_v2.is_v2(k) and isinstance(v, str) for k, v in members.items()):
+                raise RuntimeError(f"row {row_id} has a malformed v2_members list")
+            return dict(members)
+        if idem_v2.is_v2(row_id) and (metadata or {}).get("v2_note_key"):
+            return {row_id: metadata["v2_note_key"]}
+        return {}
+
+    def _v2_lineage(self, row_id: str, metadata: Dict[str, Any], state: str) -> Dict[str, Dict[str, Any]]:
+        """F4: the lineage markers of every original this row holds once the row is in `state`. Originals of a
+        survivor stay 'consolidated' while it is a vector row; in a KV state each names the survivor's KV key."""
+        survivor = "v2_members" in (metadata or {})
+        marks = {}
+        for cid in self._v2_members(row_id, metadata):
+            if state in idem_v2.KV_STATES:
+                mark = idem_v2.marker(cid, state, [])
+                if cid != row_id:
+                    mark["via"] = row_id
+            else:
+                mark = idem_v2.marker(cid, "consolidated" if survivor else state, [row_id])
+            marks[cid] = mark
+        return marks
 
     def _v2_row(self, chunk_id: str) -> Dict[str, Any]:
         row = self._idem.rows([chunk_id]).get(chunk_id) if self._idem is not None else None

@@ -278,9 +278,15 @@ class IdemStore:
         value, _ = self._read_json(path, f"lineage marker of {cid}")
         if (not isinstance(value, dict) or value.get("version") != VERSION or value.get("original_id") != cid
                 or value.get("state") not in STATES or not isinstance(value.get("current_ids"), list)
-                or not all(isinstance(i, str) for i in value["current_ids"])):
+                or not all(isinstance(i, str) for i in value["current_ids"])
+                or ("via" in value and (value["state"] not in KV_STATES or not is_v2(value["via"])))):
             raise Uncertain(f"lineage marker of {cid} is malformed")
         return value
+
+    @staticmethod
+    def held_key(cid: str, mark: Dict[str, Any]) -> str:
+        """The KV key of an archived/rehydratable original: its own, or its consolidation survivor's ('via')."""
+        return f"{mark['state']}:{mark.get('via', cid)}"
 
     def kv_json(self, key: str) -> Optional[Dict[str, Any]]:
         """A v2 KV representation, None when absent. A failed read raises (never reads as absent)."""
@@ -435,7 +441,7 @@ class IdemStore:
             state = mark["state"] if mark else "active"
             current = (mark["current_ids"] or [cid])[0] if mark else cid
             if state in KV_STATES:
-                held = self.kv_json(f"{state}:{cid}")
+                held = self.kv_json(self.held_key(cid, mark))
                 text = held["text"] if held else c["text"]
                 out.append(dict(original_id=cid, current_id=cid, text_sha256=sha256(text), state=state, vector=None))
             elif current in rows:
