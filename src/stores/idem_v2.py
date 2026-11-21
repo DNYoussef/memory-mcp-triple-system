@@ -66,6 +66,8 @@ def conform(spec: Dict[str, Any], vectors: Sequence[Sequence[float]]) -> None:
             raise ValueError(f"embedder {spec.get('model_id')} declares unit-length vectors "
                              f"({spec.get('normalization')}); one has length {length:.6f}")
 REPLACE_RETRY_S = 2.0
+# Row metadata only the store writes: note binding and a consolidation survivor's membership (1C r3).
+INTERNAL_KEYS = frozenset({"v2_note_key", "v2_chunk_id", "v2_members"})
 
 
 def _current_ids(cid: str, state: Any, ids: List[str]) -> Optional[List[str]]:
@@ -140,6 +142,8 @@ def caller_metadata(metadata: Any, default_project: Optional[str]) -> Dict[str, 
         if not isinstance(key, str):
             raise ValueError("metadata keys must be strings")
         low = key.lower()
+        if low in INTERNAL_KEYS:  # 1C r3 (Keel F4): row fields the store owns; a caller never sets them
+            raise ValueError(f"metadata key {low!r} is reserved for the store")
         if low in m and m[low] != value:
             raise ValueError(f"conflicting metadata keys for {low!r}")
         m[low] = value
@@ -317,6 +321,15 @@ class IdemStore:
     def held_key(cid: str, mark: Dict[str, Any]) -> str:
         """The KV key of an archived/rehydratable original: its own, or its consolidation survivor's ('via')."""
         return f"{mark['state']}:{mark.get('via', cid)}"
+
+    def plan_lists(self, key: str, cid: str) -> bool:
+        """True when note key's plan receipt exists and plans chunk cid (the authority for v2 membership)."""
+        path = self.plan_path(key) if isinstance(key, str) and key.startswith("mi2:") else None
+        if path is None or not path.exists():
+            return False
+        plan, _ = self._read_json(path, "plan receipt")
+        return isinstance(plan, dict) and plan.get("key") == key and any(
+            isinstance(c, dict) and c.get("id") == cid for c in plan.get("chunks") or [])
 
     def kv_json(self, key: str) -> Optional[Dict[str, Any]]:
         """A v2 KV representation, None when absent. A failed read raises (never reads as absent)."""

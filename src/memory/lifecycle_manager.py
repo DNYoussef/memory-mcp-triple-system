@@ -133,16 +133,18 @@ class MemoryLifecycleManager(StageTransitionsMixin, ConsolidationMixin):
         self._idem.transact({"operation": operation, "rows": rows, "kv": kv, "markers": markers,
                              "notes": sorted(notes)}, self._idem_checkpoint_now)
 
-    @staticmethod
-    def _v2_members(row_id: str, metadata: Dict[str, Any]) -> Dict[str, str]:
+    def _v2_members(self, row_id: str, metadata: Dict[str, Any]) -> Dict[str, str]:
         """{original chunk id: its note key} for every v2 original whose content this row holds. A consolidation
-        survivor lists them in v2_members; any other v2 row holds only itself."""
+        survivor lists them in v2_members (only the store writes it: callers cannot, idem_v2.INTERNAL_KEYS); any
+        other v2 row holds only itself. 1C r3 (Keel F4): every listed member must be planned by its note's plan
+        receipt, and a v2 survivor must list itself; anything else refuses the transition."""
         raw = (metadata or {}).get("v2_members")
         if raw is not None:
             members = json.loads(raw) if isinstance(raw, str) else raw
-            if not isinstance(members, dict) or not all(
-                    idem_v2.is_v2(k) and isinstance(v, str) for k, v in members.items()):
-                raise RuntimeError(f"row {row_id} has a malformed v2_members list")
+            if (not isinstance(members, dict) or (idem_v2.is_v2(row_id) and row_id not in members)
+                    or self._idem is None or not all(
+                        idem_v2.is_v2(k) and self._idem.plan_lists(v, k) for k, v in members.items())):
+                raise RuntimeError(f"row {row_id} has a v2_members list its plan receipts do not back")
             return dict(members)
         if idem_v2.is_v2(row_id) and (metadata or {}).get("v2_note_key"):
             return {row_id: metadata["v2_note_key"]}
