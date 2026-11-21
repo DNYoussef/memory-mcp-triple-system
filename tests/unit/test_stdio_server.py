@@ -24,7 +24,8 @@ def _with_real_vector_store(tool, tmp_path, monkeypatch):
     monkeypatch.setenv("CHROMA_PERSIST_DIR", str(tmp_path / "chroma"))
     tool.vector_search_tool.indexer = VectorIndexer(str(tmp_path / "chroma"))
     pipe = MagicMock(model_name="fixture-model", revision="r1", embedding_dim=3, max_seq_length=8)
-    pipe.encode.return_value = [[0.1, 0.2, 0.3]]
+    # unit length: the pinned spec declares the model's own normalization, enforced at write (1C r2 flag b)
+    pipe.encode.return_value = [[0.6, 0.8, 0.0]]
     tool.vector_search_tool.embedder = pipe
     return tool
 

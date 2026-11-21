@@ -260,6 +260,7 @@ class MemoryIngestionService:
         ids = idem_v2.chunk_ids(ident, parts)
         vectors = idem_v2.as_vectors(self._embedder.encode(parts), len(parts))
         spec = idem_v2.embedder_spec(self._embedder, len(vectors[0]))
+        idem_v2.conform(spec, vectors)
         if manifest is None:
             manifest = store.new_manifest(spec)
         elif idem_v2.canonical(manifest["spec"]) != idem_v2.canonical(spec):

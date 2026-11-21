@@ -41,11 +41,30 @@ LIFECYCLE_KEYS = frozenset({
     "demoted_at", "demoted_at_ts", "archived_at", "archived_at_ts", "rehydrated_at", "rehydrated_at_ts",
 })
 _GENERATION = re.compile(r"[A-Za-z0-9_-]{1,32}\Z")
-# A migrated generation's collection. Inner product, not cosine: Chroma 1.3's cosine space renormalizes vectors
-# on write, so a read-back differs from the sidecar by an ulp (measured: 168 of 768 components; l2 and ip are
-# exact). For the unit-length vectors of the pinned model (its own Normalize layer), ip distance 1 - a.b equals
-# cosine distance, so ranking and the 1 - d/2 score mapping are unchanged.
-GENERATION_HNSW = {"hnsw:space": "ip", "hnsw:construction_ef": 100, "hnsw:search_ef": 100, "hnsw:M": 16}
+# A migrated generation's collection. Not cosine: Chroma 1.3's cosine space renormalizes vectors on write, so a
+# read-back differs from the sidecar by an ulp (measured: 168 of 768 components; l2 and ip are exact).
+# A spec that declares unit-length vectors gets inner product, and the declaration is ENFORCED on every write
+# (conform): for unit vectors ip distance 1 - a.b equals cosine distance, so ranking and the 1 - d/2 score mapping
+# are unchanged. "model" is the pinned model's own Normalize layer (embedding_pipeline.DocumentEmbedder.spec).
+# Any other declaration ("none", "undeclared") gets l2, a true metric for vectors of any length.
+UNIT_LENGTH = frozenset({"model", "unit", "l2"})
+UNIT_TOL = 1e-4  # float32 unit vectors are within ~1e-7 of length 1
+
+
+def generation_hnsw(spec: Dict[str, Any]) -> Dict[str, Any]:
+    space = "ip" if spec.get("normalization") in UNIT_LENGTH else "l2"
+    return {"hnsw:space": space, "hnsw:construction_ef": 100, "hnsw:search_ef": 100, "hnsw:M": 16}
+
+
+def conform(spec: Dict[str, Any], vectors: Sequence[Sequence[float]]) -> None:
+    """ValueError when a spec that declares unit-length vectors is given a vector that is not unit length."""
+    if spec.get("normalization") not in UNIT_LENGTH:
+        return
+    for v in vectors:
+        length = math.sqrt(math.fsum(x * x for x in v))
+        if abs(length - 1.0) > UNIT_TOL:
+            raise ValueError(f"embedder {spec.get('model_id')} declares unit-length vectors "
+                             f"({spec.get('normalization')}); one has length {length:.6f}")
 REPLACE_RETRY_S = 2.0
 
 
@@ -566,10 +585,11 @@ class IdemStore:
             vectors.update(zip(ids[start:start + batch], part))
         width = len(next(iter(vectors.values()))) if vectors else int(getattr(embedder, "spec", {}).get("dimension", 0))
         spec = embedder_spec(embedder, width)
+        conform(spec, vectors.values())
         if old["generation"] == generation and old["spec"] != spec:
             raise Uncertain(f"generation {generation} is already published with another configuration")
         previous = self.indexer.collection
-        self.indexer.use_collection(name, metadata=dict(GENERATION_HNSW, generation=generation))
+        self.indexer.use_collection(name, metadata=dict(generation_hnsw(spec), generation=generation))
         target = self.indexer.collection
         self.indexer.collection, self.indexer.collection_name = previous, previous.name  # stay on the old one
         for cid in ids:

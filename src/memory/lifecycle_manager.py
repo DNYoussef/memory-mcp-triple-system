@@ -176,6 +176,7 @@ class MemoryLifecycleManager(StageTransitionsMixin, ConsolidationMixin):
         vector = idem_v2.as_vectors(self.embedding_pipeline.encode([text]), 1)[0]
         manifest = self._idem.manifest()
         spec = idem_v2.embedder_spec(self.embedding_pipeline, len(vector))
+        idem_v2.conform(spec, [vector])
         if manifest is not None and idem_v2.canonical(spec) != idem_v2.canonical(manifest["spec"]):
             raise RuntimeError(f"embedder {spec['model_id']} is not the active generation's "
                                f"{manifest['spec']['model_id']}")
