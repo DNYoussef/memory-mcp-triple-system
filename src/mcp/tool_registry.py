@@ -350,6 +350,14 @@ def _beads_query_tasks_tool() -> Dict[str, Any]:
                     "description": "Filter by priority (1-5)",
                 },
                 "assignee": {"type": "string", "description": "Filter by assignee"},
+                "label": {
+                    "anyOf": [{"type": "string"}, {"type": "array", "items": {"type": "string"}}],
+                    "description": "Optional: filter by label; a list means the task must have ALL of them",
+                },
+                "parent": {
+                    "type": "string",
+                    "description": "Optional: only children of this parent task id",
+                },
                 "limit": {
                     "type": "integer",
                     "description": "Max tasks to return",

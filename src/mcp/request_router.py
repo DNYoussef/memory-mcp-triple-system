@@ -981,6 +981,8 @@ def handle_beads_query_tasks(
     priority = arguments.get("priority")
     assignee = arguments.get("assignee")
     limit = arguments.get("limit", 20)
+    # 1D: label/parent are passed only when given, so the unchanged call passes no new keyword
+    extra = {k: arguments[k] for k in ("label", "parent") if arguments.get(k) is not None}
 
     try:
         tasks = _run_coroutine_sync(
@@ -990,6 +992,7 @@ def handle_beads_query_tasks(
                 assignee=assignee,
                 limit=limit,
                 brief=True,
+                **extra,
             ),
             timeout=_BEADS_SYNC_TIMEOUT,
         )
@@ -1002,6 +1005,7 @@ def handle_beads_query_tasks(
                 filter_info.append(f"priority={priority}")
             if assignee:
                 filter_info.append(f"assignee={assignee}")
+            filter_info += [f"{k}={v}" for k, v in extra.items()]
             filter_str = ", ".join(filter_info) if filter_info else "no filters"
             return _text_result(f"No tasks found ({filter_str})")
 
