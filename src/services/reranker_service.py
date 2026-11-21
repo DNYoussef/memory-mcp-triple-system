@@ -12,11 +12,20 @@ import time
 from typing import List, Dict, Any, Optional, Tuple
 from loguru import logger
 
+# 1A: importing embedding_pipeline also forces HF offline mode before any huggingface_hub import
+from ..indexing.embedding_pipeline import WeightLoadLockTimeoutError, weight_load_lock
+
 # Fix Windows encoding issues before importing sentence_transformers
 os.environ["PYTHONIOENCODING"] = "utf-8"
 os.environ["WANDB_DISABLED"] = "true"
 os.environ["WANDB_MODE"] = "disabled"
 os.environ["WANDB_SILENT"] = "true"
+
+# Cross-encoders load from the local Hugging Face cache only, at these revisions (refs/main of the cache the
+# worker already uses). A model not listed loads its locally cached main snapshot, still without network.
+PINNED_REVISIONS = {
+    "cross-encoder/ms-marco-MiniLM-L-6-v2": "233902d25c440f23af6f7d6e94d2946bac0bee0a",
+}
 
 
 class RerankerService:
@@ -64,6 +73,7 @@ class RerankerService:
         self.enabled = enabled
         self._model = None
         self._device = device
+        self.load_error: Optional[str] = None
 
         logger.info(
             f"RerankerService initialized: model={self.model_name}, enabled={enabled}"
@@ -89,28 +99,44 @@ class RerankerService:
         return self._model
 
     def _load_model(self):
-        """Load cross-encoder model."""
+        """Load the cross-encoder from the local cache at its pinned revision (no network).
+
+        A weight-load lock timeout is transient (another process is loading weights): it is recorded in
+        load_error, reported by rerank(), and the next use tries again. Any other failure disables reranking.
+        """
         try:
             from sentence_transformers import CrossEncoder
 
             logger.info(f"Loading cross-encoder: {self.model_name}")
             start = time.time()
 
-            from ..indexing.embedding_pipeline import weight_load_lock
-
             with weight_load_lock():  # one weight load at a time on this machine
                 model = CrossEncoder(
-                    self.model_name, max_length=self.max_length, device=self.device
+                    self.model_name,
+                    max_length=self.max_length,
+                    device=self.device,
+                    revision=PINNED_REVISIONS.get(self.model_name),
+                    local_files_only=True,
                 )
 
             load_time = time.time() - start
             logger.info(
                 f"Cross-encoder loaded in {load_time:.2f}s (device={self.device})"
             )
+            self.load_error = None
             return model
 
+        except WeightLoadLockTimeoutError as e:
+            # ponytail: each use while the lock stays held waits WEIGHT_LOCK_TIMEOUT_S again; add a retry
+            # back-off if a stuck holder ever outlives one timeout in practice
+            logger.warning(
+                f"Cross-encoder load timed out on the weight-load lock; retrying on next use: {e}"
+            )
+            self.load_error = f"WeightLoadLockTimeoutError: {e}"
+            return None
         except Exception as e:
             logger.error(f"Failed to load cross-encoder: {e}")
+            self.load_error = f"{type(e).__name__}: {e}"
             self.enabled = False
             return None
 
@@ -137,6 +163,8 @@ class RerankerService:
         if self.model is None:
             logger.warning("Reranker model not loaded, skipping rerank")
             stats["rerank_skipped"] = True
+            if self.load_error:
+                stats["rerank_error"] = self.load_error
             return documents[:top_k], stats
 
         start = time.time()
