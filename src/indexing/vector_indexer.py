@@ -456,6 +456,8 @@ class VectorIndexer:
                 metadatas=[enriched_metadata],
             )
             return True
+        except EmbeddingContractError:
+            raise  # 1A: a contract refusal reaches the caller; other failures still return False
         except Exception as e:
             logger.error(f"Failed to add document {doc_id}: {e}")
             return False
@@ -517,6 +519,8 @@ class VectorIndexer:
             )
             logger.debug(f"Added fact {doc_id} from source={source}")
             return True
+        except EmbeddingContractError:
+            raise  # 1A: a contract refusal reaches the caller; other failures still return False
         except Exception as e:
             logger.error(f"Failed to add fact {doc_id}: {e}")
             return False
@@ -575,6 +579,8 @@ class VectorIndexer:
                 ids=ids, documents=documents, embeddings=embeddings, metadatas=metadatas
             )
             return True
+        except EmbeddingContractError:
+            raise  # 1A: a contract refusal reaches the caller; other failures still return False
         except Exception as e:
             logger.error(f"Failed to add documents: {e}")
             return False
