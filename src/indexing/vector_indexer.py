@@ -12,6 +12,7 @@ import uuid
 import time
 import sqlite3
 import threading
+from pathlib import Path
 from loguru import logger
 
 from ..stores import durable_ack
@@ -34,26 +35,23 @@ from tenacity import (
 
 def resolve_persist_dir(
     persist_directory: Optional[str] = None,
-    default: str = "/data/chroma",
+    default: Optional[str] = None,
+    storage: Optional[Dict[str, Any]] = None,
 ) -> str:
-    """Resolve the ChromaDB persist directory with one consistent precedence.
+    """Resolve the ChromaDB persist directory: the Chroma folder of the ONE data root (durable_ack.resolve_storage).
 
-    explicit arg > CHROMA_PERSIST_DIR > MEMORY_MCP_DATA_DIR/chroma > default
+    environment (MEMORY_MCP_DATA_DIR/chroma or CHROMA_PERSIST_DIR) > config storage pair > default > /data/chroma
 
-    Closes the silent wrong-store footgun: callers that pass no directory used
-    to land on the hardcoded /data/chroma even when MEMORY_MCP_DATA_DIR pointed
-    elsewhere. The /data/chroma fallback (Railway volume) is preserved when
-    nothing is set.
+    The /data/chroma fallback (Railway volume) is preserved when nothing is set. 1C: inconsistent inputs are
+    refused (ValueError), and an explicit persist_directory must be the folder the environment names, so Chroma,
+    graph, KV, events, receipts and the outcome record can never land under two roots.
     """
     if persist_directory:
+        durable_ack.check_vector_path(persist_directory)
         return persist_directory
-    env_chroma = os.getenv("CHROMA_PERSIST_DIR")
-    if env_chroma:
-        return env_chroma
-    data_dir = os.getenv("MEMORY_MCP_DATA_DIR")
-    if data_dir:
-        return os.path.join(data_dir, "chroma")
-    return default
+    if storage is None and default:
+        storage = {"vector_db": {"persist_directory": default}}
+    return durable_ack.resolve_storage(storage)[1]
 
 
 # ChromaDB is optional -- vector tier degrades gracefully when unavailable
@@ -97,6 +95,23 @@ def db_retry(func):
         before_sleep=before_sleep_log(logger, "WARNING"),
         reraise=True,
     )(func)
+
+
+def cosine_distance_scale(collection) -> float:
+    """Factor that turns a collection's reported distance into cosine distance (1 - cosine), 1C r3.
+
+    cosine and ip spaces report 1 - a.b, which is cosine distance for the unit vectors ip is used for. Chroma's l2
+    space reports SQUARED euclidean distance: 2 - 2 cos for unit vectors, so half of it is cosine distance (for
+    vectors of other lengths it is a monotone stand-in). Every score mapping downstream stays a cosine mapping."""
+    config = getattr(collection, "configuration", None)
+    hnsw = config.get("hnsw") if isinstance(config, dict) else None
+    if isinstance(hnsw, dict) and hnsw.get("space"):
+        space = hnsw["space"]
+    elif isinstance(getattr(collection, "metadata", None), dict):
+        space = collection.metadata.get("hnsw:space", "l2")  # Chroma's default space is l2
+    else:
+        return 1.0  # not a Chroma collection (a test double): its distances are taken as given
+    return 0.5 if space == "l2" else 1.0
 
 
 class VectorIndexer:
@@ -157,6 +172,8 @@ class VectorIndexer:
 
         # Initialize collection immediately (fixes VectorIndexer bug)
         self.create_collection()
+        if collection_name == "memory_chunks":
+            self._bind_active_generation()
 
         # The legacy *_ts backfill no longer runs here. It read every row of the
         # collection on every start, so one stuck collection blocked every tool
@@ -195,6 +212,36 @@ class VectorIndexer:
         # conflicts with the default recorded on existing collections, and embedding_function=None does not
         # help: chromadb 1.3.0 then falls back to that recorded default (laneC/work/p1a/probes).
         self.collection._embedding_function = RefuseImplicitEmbedding()
+
+    def _bind_active_generation(self) -> None:
+        """1C r3: a standalone indexer (a search tool, the Obsidian client) reads the active generation's
+        collection, as the stores do. The manifest (idem_v2, active-generation.json in the data root) is the only
+        selector; an unreadable one raises rather than leaving this indexer on another generation."""
+        path = Path(self.persist_directory).parent / "active-generation.json"
+        if not path.exists():
+            return
+        try:
+            name = json.loads(path.read_bytes())["collection"]
+        except (OSError, ValueError, KeyError, TypeError) as e:
+            raise ValueError(f"{path} is unreadable; not choosing a collection: {e}") from None
+        if not isinstance(name, str):
+            raise ValueError(f"{path} names no collection")
+        if name != self.collection_name:
+            self.use_collection(name)
+
+    def use_collection(self, name: str, metadata: Optional[Dict[str, Any]] = None) -> None:
+        """1C: point this indexer at another collection (a generation's), with the same refusal of implicit
+        embedding as create_collection. metadata given: create the collection when it does not exist."""
+        if self.client is None:
+            raise RuntimeError("ChromaDB is not available")
+        try:
+            collection = self.client.get_collection(name)
+        except (ValueError, KeyError, _CHROMA_NOT_FOUND):
+            if metadata is None:
+                raise
+            collection = self.client.create_collection(name=name, metadata=metadata)
+        collection._embedding_function = RefuseImplicitEmbedding()
+        self.collection, self.collection_name = collection, name
 
     def _backfill_legacy_metadata(self) -> int:
         """Backfill created_at_ts and last_accessed_ts on legacy chunks.
@@ -314,8 +361,17 @@ class VectorIndexer:
         pipe = embedding_pipeline.check_vectors(embeddings, DOCUMENT)
         self._check_record(pipe, write=True)
 
+    # 1C r2: an explicit, per-indexer replacement for the pinned-model query checks, installed only by a caller
+    # that injected its own embedder (MemoryIngestionService with a non-pinned embedder: fixtures, offline tools).
+    # verifier(query_embedding, collection) raises EmbeddingContractError to refuse. None: the 1A checks below.
+    query_verifier = None
+
     def check_query(self, query_embedding) -> None:
-        """1A: refuse a query vector not produced here by the pinned model, or a mismatched collection."""
+        """1A: refuse a query vector not produced here by the pinned model, or a mismatched collection.
+        With no pinned model loaded that is a refusal too, unless a trusted query_verifier was installed."""
+        if self.query_verifier is not None:
+            self.query_verifier(query_embedding, self.collection)
+            return
         pipe = embedding_pipeline.check_vectors([query_embedding], QUERY)
         self._check_record(pipe, write=False)
 
@@ -710,8 +766,9 @@ class VectorIndexer:
             query_params["where"] = where
 
         results = self.collection.query(**query_params)
+        scale = cosine_distance_scale(self.collection)
 
-        # Format results
+        # Format results (distance: cosine distance whatever the collection's space, 1C r3)
         formatted_results = []
         for i in range(len(results["ids"][0])):
             formatted_results.append(
@@ -719,7 +776,7 @@ class VectorIndexer:
                     "id": results["ids"][0][i],
                     "document": results["documents"][0][i],
                     "metadata": results["metadatas"][0][i],
-                    "distance": results["distances"][0][i],
+                    "distance": results["distances"][0][i] * scale,
                 }
             )
 

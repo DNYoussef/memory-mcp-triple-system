@@ -28,6 +28,13 @@ class _FakeModel:
         return np.asarray(rows, dtype=np.float32)
 
 
+@pytest.fixture(autouse=True)
+def _temp_store_is_the_configuration(monkeypatch):
+    """1C r2: an explicit store path must be the configured one; these temp stores are the only configuration."""
+    monkeypatch.delenv("MEMORY_MCP_DATA_DIR", raising=False)
+    monkeypatch.delenv("CHROMA_PERSIST_DIR", raising=False)
+
+
 @pytest.fixture
 def pinned(monkeypatch):
     pipe = object.__new__(ep.EmbeddingPipeline)

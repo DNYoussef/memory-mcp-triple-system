@@ -16,7 +16,6 @@ NASA Rule 10 Compliant: All functions <=60 LOC
 Cohesion: HIGH (facade pattern - coordinates focused components)
 """
 
-import os
 from pathlib import Path
 from typing import List, Dict, Any, Optional
 import networkx as nx
@@ -60,12 +59,15 @@ class GraphService:
         Initialize GraphService facade.
 
         Args:
-            data_dir: Directory for graph persistence. Defaults to
-                MEMORY_MCP_DATA_DIR, then "/data" -- matching how the rest of
-                the system resolves its data dir (a bare "/data" default is
-                unwritable on CI and diverges from _get_data_dir).
+            data_dir: Directory for graph persistence. Defaults to THE data
+                root (durable_ack.resolve_data_root, 1C r3): the one every other
+                store uses, and a conflicting environment raises ValueError.
         """
-        self.data_dir = Path(data_dir or os.getenv("MEMORY_MCP_DATA_DIR") or "/data")
+        if not data_dir:
+            from ..stores import durable_ack
+
+            data_dir = durable_ack.resolve_data_root()
+        self.data_dir = Path(data_dir)
         self.data_dir.mkdir(parents=True, exist_ok=True)
 
         # Initialize graph

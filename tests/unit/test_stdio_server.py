@@ -16,6 +16,20 @@ from src.mcp.stdio_server import (
 )
 
 
+def _with_real_vector_store(tool, tmp_path, monkeypatch):
+    """1C: memory_store re-reads real authorities to verify a write; a mocked vector store is refused."""
+    from src.indexing.vector_indexer import VectorIndexer
+
+    monkeypatch.setenv("MEMORY_MCP_DATA_DIR", str(tmp_path))
+    monkeypatch.setenv("CHROMA_PERSIST_DIR", str(tmp_path / "chroma"))
+    tool.vector_search_tool.indexer = VectorIndexer(str(tmp_path / "chroma"))
+    pipe = MagicMock(model_name="fixture-model", revision="r1", embedding_dim=3, max_seq_length=8)
+    # unit length: the pinned spec declares the model's own normalization, enforced at write (1C r2 flag b)
+    pipe.encode.return_value = [[0.6, 0.8, 0.0]]
+    tool.vector_search_tool.embedder = pipe
+    return tool
+
+
 class TestLoadConfig:
     """Test suite for load_config function."""
 
@@ -175,8 +189,9 @@ class TestHandleCallTool:
             "test query", 10, "execution"
         )
 
-    def test_memory_store_returns_success(self, mock_vector_tool):
+    def test_memory_store_returns_success(self, mock_vector_tool, tmp_path, monkeypatch):
         """Test memory_store returns success structure."""
+        _with_real_vector_store(mock_vector_tool, tmp_path, monkeypatch)
         result = handle_call_tool(
             "memory_store",
             {
@@ -196,8 +211,9 @@ class TestHandleCallTool:
         assert "isError" in result
         assert result["isError"] is False
 
-    def test_memory_store_confirmation_message(self, mock_vector_tool):
+    def test_memory_store_confirmation_message(self, mock_vector_tool, tmp_path, monkeypatch):
         """Test memory_store returns confirmation."""
+        _with_real_vector_store(mock_vector_tool, tmp_path, monkeypatch)
         result = handle_call_tool(
             "memory_store",
             {
@@ -420,8 +436,9 @@ class TestEdgeCases:
 
         assert result["isError"] is True
 
-    def test_memory_store_default_key(self, mock_tool):
+    def test_memory_store_default_key(self, mock_tool, tmp_path, monkeypatch):
         """Test memory_store uses default key when not provided."""
+        _with_real_vector_store(mock_tool, tmp_path, monkeypatch)
         result = handle_call_tool(
             "memory_store",
             {

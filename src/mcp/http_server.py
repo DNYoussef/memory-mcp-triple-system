@@ -39,8 +39,9 @@ import uvicorn  # noqa: E402
 from loguru import logger  # noqa: E402
 
 # Import Memory MCP components
-from src.indexing.vector_indexer import VectorIndexer, resolve_persist_dir  # noqa: E402
-from src.indexing.embedding_pipeline import EmbeddingPipeline  # noqa: E402
+from src.indexing.vector_indexer import VectorIndexer  # noqa: E402
+from src.stores.durable_ack import resolve_storage  # noqa: E402
+from src.indexing.embedding_pipeline import DocumentEmbedder, EmbeddingPipeline  # noqa: E402
 from src.indexing.embedding_pipeline import get_embedder as _shared_embedder  # noqa: E402
 from src.modes.mode_detector import ModeDetector  # noqa: E402
 from src.routing.query_router import QueryRouter  # noqa: E402
@@ -259,7 +260,7 @@ def get_ingestion_service():
                 from src.services.memory_ingestion_service import MemoryIngestionService
 
                 _ingestion_service = MemoryIngestionService(
-                    embedder=get_embedder(),
+                    embedder=DocumentEmbedder(get_embedder),
                     indexer=get_indexer(),
                     graph_service=get_graph_service(),
                     entity_service=get_entity_service(),
@@ -307,9 +308,9 @@ def get_indexer() -> VectorIndexer:
                 # Default /data/chroma matches config/memory-mcp.yaml:18.
                 # /app/chroma_data was a broken workaround that made every
                 # redeploy amnesia. Do not revert to container-local.
-                # resolve_persist_dir adds MEMORY_MCP_DATA_DIR resolution while
-                # keeping this durable default when nothing is set.
-                persist_dir = resolve_persist_dir(default="/data/chroma")
+                # 1C: the Chroma folder of the ONE data root that graph, KV and
+                # events use too (_storage_paths), durable default when nothing is set.
+                persist_dir = _storage_paths(load_config())[1]
                 _verify_volume_writable(persist_dir)
                 _indexer = VectorIndexer.get_instance(persist_directory=persist_dir)
     return _indexer
@@ -348,11 +349,15 @@ def load_config() -> Dict[str, Any]:
     return _wiring_load_config()
 
 
+def _storage_paths(config: Dict[str, Any]) -> tuple:
+    """(data root, Chroma folder) of every HTTP store, from ONE resolution (durable_ack.resolve_storage):
+    environment first, then the config pair, then the Railway volume; inconsistent inputs raise ValueError."""
+    return resolve_storage((config or {}).get("storage"), default=("/data", "/data/chroma"))
+
+
 def _get_data_dir(config: Dict[str, Any]) -> str:
-    """Resolve data directory. Env var takes priority for Railway deployment."""
-    return os.getenv(
-        "MEMORY_MCP_DATA_DIR", config.get("storage", {}).get("data_dir", "/data")
-    )
+    """The data root: graph.json, events.db and the KV store sit beside the Chroma folder."""
+    return _storage_paths(config)[0]
 
 
 def get_graph_service() -> GraphService:
@@ -415,7 +420,7 @@ def get_lifecycle_manager() -> MemoryLifecycleManager:
                 _lifecycle_manager = MemoryLifecycleManager(
                     vector_indexer=get_indexer(),
                     kv_store=get_kv_store(),
-                    embedding_pipeline=get_embedder(),
+                    embedding_pipeline=DocumentEmbedder(get_embedder),
                 )
     return _lifecycle_manager
 
@@ -533,13 +538,16 @@ REQUIRED_TAGS = ["who", "when", "project", "why"]
 
 
 def _normalize_metadata(metadata: Dict[str, Any]) -> Dict[str, Any]:
+    # 1C r3: an uppercase alias is folded only when it agrees. A conflicting one is kept, so the ingestion service
+    # refuses it (CONTRACT identity: conflicting differently cased keys are invalid), as it does on stdio.
     normalized = dict(metadata)
     for tag in REQUIRED_TAGS:
         upper = tag.upper()
         if upper in normalized:
             if tag not in normalized:
                 normalized[tag] = normalized[upper]
-            normalized.pop(upper, None)
+            if normalized[tag] == normalized[upper]:
+                normalized.pop(upper)
     return normalized
 
 
@@ -551,13 +559,10 @@ def _validate_metadata(metadata: Dict[str, Any]) -> Tuple[bool, List[str]]:
 
 
 def _autofill_metadata(metadata: Dict[str, Any], missing: List[str]) -> Dict[str, Any]:
-    now = datetime.utcnow().isoformat()
+    # 1C: the same values as stdio; no generated date enters the caller's metadata, and an omitted project is
+    # left to the ingestion service (configured default, else "untagged").
     if "who" in missing:
-        metadata["who"] = "unknown:http-client"
-    if "when" in missing:
-        metadata["when"] = now
-    if "project" in missing:
-        metadata["project"] = "untagged"
+        metadata["who"] = "unknown"
     if "why" in missing:
         metadata["why"] = "unspecified"
     return metadata
@@ -730,8 +735,8 @@ async def startup_event() -> None:
 
     # Ensure persistence directories exist with correct permissions
     # Railway volume mount at /data may not have subdirectories
-    for subdir in ["chroma", "graph"]:
-        path = os.path.join(os.getenv("MEMORY_MCP_DATA_DIR", "/data"), subdir)
+    root, chroma = _storage_paths(load_config())
+    for path in (chroma, os.path.join(root, "graph")):
         os.makedirs(path, exist_ok=True)
         logger.info(f"Ensured directory exists: {path}")
 

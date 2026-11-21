@@ -2,33 +2,47 @@
 Shared Memory Ingestion Service.
 
 Single write path for both HTTP and stdio transports.
-Prevents the original bug: HTTP was a stub that skipped 80% of the pipeline.
-
-Pipeline:
-1. Validate + normalize metadata
-2. Classify hot/cold
-3. Generate embedding
-4. Index to vector store (with stable chunk ID)
-5. Extract entities → populate graph
-6. Log event
-7. Run lifecycle maintenance
-
 Non-negotiable rule: HTTP and stdio MUST NOT have separate ingestion logic.
+
+1C: idempotent (laneC oracle-v2 CONTRACT.md). A note's identity is its exact text, its project set, its author, the
+caller's date and its task id; generated clocks and the transport never enter it. The first write freezes a
+model-free plan (chunks, row metadata, graph effects) and the chunks' vectors in a generation sidecar, then writes
+vector rows, graph and one logical event in plan order, re-verifies every authority and completes the receipt.
+  - identical repeat: every authority is re-verified and nothing changes (status already_stored);
+  - same identity, other non-key metadata: status conflict, nothing written;
+  - an authority that cannot be verified: status uncertain, no store written;
+  - a plan without its completion (a crash): proven-missing effects are repaired from the frozen plan and
+    sidecar, without chunking, embedding or entity extraction again.
+Receipt files and their checks: src/stores/idem_v2.py.
 """
 
-import hashlib
+import json
+import os
+import sqlite3
+import threading
 import time
+from contextlib import closing
 from datetime import datetime
-from typing import Any, Dict, List
+from pathlib import Path
+from typing import Any, Dict, List, Optional, Tuple
 
 from loguru import logger
 
-from ..stores import durable_ack
-from ..indexing.embedding_pipeline import DOCUMENT
+from ..indexing.embedding_pipeline import CollectionModelMismatchError, DocumentEmbedder, EmbeddingDimensionError
+from ..indexing.vector_indexer import VectorIndexer
+from ..stores import durable_ack, idem_v2
+from ..stores.idem_v2 import KV_STATES, LIFECYCLE_KEYS, Uncertain
+
+# Row metadata the store sets itself; a generated (transport) field never overrides these.
+_RESERVED = frozenset({
+    "project", "file_path", "stored_at", "source", "lifecycle_tier", "decay_score", "stage", "last_accessed",
+    "last_accessed_ts", "access_count", "parent_text_length", "chunk_index", "total_chunks", "v2_note_key",
+    "v2_chunk_id",
+})
 
 
 class MemoryIngestionService:
-    """Orchestrates the full memory ingestion pipeline."""
+    """Orchestrates the idempotent memory ingestion pipeline."""
 
     # Minimum text length (in chars) to attempt semantic chunking.
     # Below this, store as single chunk (no point splitting a sentence).
@@ -55,6 +69,22 @@ class MemoryIngestionService:
         self._event_log = event_log
         self._chunker = chunker
         self._kv_store = kv_store
+        self._own_lock = threading.RLock()
+        if hasattr(indexer, "check_query"):
+            # 1C r2/r3 (Keel F3): with the pinned model (DocumentEmbedder) the 1A provenance checks apply, and a
+            # verifier an earlier service left on a reused indexer is cleared. A caller that injected its own
+            # embedder (a fixture or an offline tool) gets this per-indexer verifier instead: it binds a query to
+            # the active generation's full spec and the collection's model record, but it cannot prove where the
+            # vector came from (no ledger exists for an injected embedder). Without either, queries are refused.
+            indexer.query_verifier = None if isinstance(embedder, DocumentEmbedder) else self._verify_injected_query
+        try:
+            with self._mutation_lock():
+                self._load_persisted_graph()
+                store = idem_v2.IdemStore.for_indexer(indexer, kv_store)
+                if store is not None:
+                    store.bind()  # the active generation's collection, chosen by the manifest only
+        except Exception as e:  # every ingest re-checks and reports it
+            logger.error(f"Ingestion receipts not ready: {e}")
 
     # ------------------------------------------------------------------
     # Public API
@@ -65,148 +95,489 @@ class MemoryIngestionService:
         text: str,
         metadata: Dict[str, Any],
         source: str = "http_api",
+        generated: Optional[Dict[str, Any]] = None,
     ) -> Dict[str, Any]:
         """
-        Full ingestion pipeline. Called by both HTTP and stdio transports.
+        Store one note, idempotently. Called by both HTTP and stdio transports.
 
-        Returns dict with ingestion stats.
+        generated: transport-made row fields (tagging timestamps); they are not caller metadata, never enter the
+        identity, and are frozen into the plan by the first write only.
         """
-        # K5: the outcome record belongs to the owner front; this call only adds what it has verified
-        durable_ack.record_plan(self._indexer, [], False)
-        try:
-            result = self._ingest(text, metadata, source)
-        except Exception as e:
-            result = {"success": False, "error": f"Memory store error: {e}"}
-        if not result.get("success"):
-            # a failure after the first write must still say what is in the stores
-            error = str(result.get("error", "unknown error"))
-            outcome = durable_ack.worker_outcome(self._indexer, self._graph_service)
-            if outcome and durable_ack.MARK not in error:  # writes were planned: nothing is confirmed whole
-                error = f"{durable_ack.MARK}: {error}"
-            result["error"] = f"{error}.{outcome}"
+        # K5: the outcome record is shared by every call on this data root, so it is reset, written and read only
+        # inside the mutation lock (1C r3, Assayer MED-3): another call can never wipe it mid-write.
+        with self._mutation_lock():
+            try:
+                # the outcome record belongs to the owner front; this call only adds what it has verified
+                durable_ack.record_plan(self._indexer, [], False)
+                self._idem_checkpoint("locked")
+                result = self._ingest(text, metadata, source, generated or {})
+            except Exception as e:
+                result = {"success": False, "status": "uncertain", "error": f"Memory store error: {e}"}
+            if not result.get("success"):
+                # a failure after the first write must still say what is in the stores
+                error = str(result.get("error", "unknown error"))
+                outcome = durable_ack.worker_outcome(self._indexer, self._graph_service)
+                if outcome and durable_ack.MARK not in error:  # writes were planned: nothing is confirmed whole
+                    error = f"{durable_ack.MARK}: {error}"
+                result["error"] = f"{error}.{outcome}"
+        if result.get("success") and result.get("status") == "stored":
+            self._run_lifecycle_maintenance()
         return result
 
-    def _ingest(self, text: str, metadata: Dict[str, Any], source: str) -> Dict[str, Any]:
+    def _verify_injected_query(self, vector, collection) -> None:
+        """The query checks for an injected embedder (1C r3, Keel F3). The query vector must be finite, nonzero,
+        as wide as the active generation's vectors and unit length when that spec declares it; the embedder must be
+        the active generation's (full spec); the collection must be the active generation's and recorded for exactly
+        that model, revision and width (unrecorded: only while empty, as in 1A). Before any v2 write there is no
+        manifest and nothing records the vectors (frozen gate F queries such a store): then an unrecorded collection
+        is accepted when the query is as wide as its stored vectors. Refusals are 1A errors."""
+        values = [float(x) for x in (vector.tolist() if hasattr(vector, "tolist") else vector)]
+        problem = idem_v2.vector_problem(values)
+        if problem:
+            raise EmbeddingDimensionError(f"query vector refused: {problem}")
+        store = idem_v2.IdemStore.for_indexer(self._indexer, self._kv_store)
+        try:
+            manifest = store.manifest() if store is not None else None
+        except Uncertain as e:
+            raise CollectionModelMismatchError(f"query refused: {e}") from None
+        if manifest and collection.name != manifest["collection"]:
+            raise CollectionModelMismatchError(f"collection '{collection.name}' is not the active generation's "
+                                               f"{manifest['collection']}")
+        spec = manifest["spec"] if manifest else idem_v2.embedder_spec(self._embedder, len(values))
+        if manifest and idem_v2.canonical(idem_v2.embedder_spec(self._embedder, spec["dimension"])) != idem_v2.canonical(spec):
+            raise CollectionModelMismatchError(f"this service's embedder is not the active generation's "
+                                               f"{spec['model_id']}@{spec['revision']}")
+        if len(values) != spec["dimension"]:
+            raise EmbeddingDimensionError(f"query vector has {len(values)} components; the store's vectors "
+                                          f"{spec['dimension']}")
+        try:
+            idem_v2.conform(spec, [values])
+        except ValueError as e:
+            raise EmbeddingDimensionError(f"query vector refused: {e}") from None
+        want = {"embedding_model": spec["model_id"], "embedding_revision": spec["revision"],
+                "embedding_dim": spec["dimension"]}
+        meta = collection.metadata or {}
+        have = {k: meta.get(k) for k in want}
+        if have == want:
+            return
+        if any(v is not None for v in have.values()) or (manifest and collection.count()):
+            raise CollectionModelMismatchError(f"collection '{collection.name}' is recorded for {have}; "
+                                               f"this service's embedder is {want}")
+        if not manifest:  # no v2 store yet: the stored vectors' width is the only record there is
+            sample = collection.get(limit=1, include=["embeddings"]).get("embeddings")
+            if sample is not None and len(sample) and len(sample[0]) != len(values):
+                raise EmbeddingDimensionError(f"query vector has {len(values)} components; the stored vectors "
+                                              f"{len(sample[0])}")
+
+    def _idem_checkpoint(self, step: str, chunk_id: Optional[str] = None) -> None:
+        """Post-durability boundary hook (CONTRACT crash hook), called inside the mutation lock. No-op here."""
+
+    def _idem_migrate(self, generation: str, embedder) -> Dict[str, Any]:
+        """Re-embed every row with embedder into generation's collection and publish it atomically (CONTRACT
+        generation sidecars). Plans and completion receipts are not touched. The embedder then serves new writes
+        and rehydration."""
+
+        def adopt(new) -> None:
+            self._embedder = new
+            if self._lifecycle_manager is not None:
+                self._lifecycle_manager.embedding_pipeline = new
+
+        with self._mutation_lock():
+            store = self._store()
+            store.bind()
+            self._settle_journal(store)  # pending lifecycle work finishes in ITS generation, before the switch
+            return store.migrate(generation, embedder, lambda step: self._idem_checkpoint(step), adopt)
+
+    def _settle_journal(self, store) -> bool:
+        """Finish lifecycle work an earlier call or process left in the redo journal, through the lifecycle
+        manager's checkpoint hook. Raises Uncertain when it cannot be finished: the caller then refuses."""
+        hook = getattr(self._lifecycle_manager, "_idem_checkpoint_now", None)
+        return store.recover(hook if callable(hook) else (lambda step: None))
+
+    # ------------------------------------------------------------------
+    # The idempotent write
+    # ------------------------------------------------------------------
+
+    def _ingest(self, text: str, metadata: Dict[str, Any], source: str, generated: Dict[str, Any]) -> Dict[str, Any]:
         t0 = time.monotonic()
-
-        if self._graph_service:
-            try:
-                self._graph_service.ensure_loaded()
-            except RuntimeError as e:
-                return {"success": False, "error": str(e)}
-
-        # 0. Validate input
-        if not text or not text.strip():
-            return {"success": False, "error": "Empty text — nothing to ingest"}
-
-        # 1. Stamp metadata
-        now = datetime.utcnow()
-        now_iso = now.isoformat()
-        metadata = {**metadata, "stored_at": now_iso, "source": source}
-
-        # 2. Classify hot/cold
-        classification = self._classify(text, metadata)
-        metadata["lifecycle_tier"] = classification.get("tier", "hot")
-        metadata["decay_score"] = classification.get("decay_score", 1.0)
-        metadata["stage"] = classification.get("lifecycle_stage", "active")
-        metadata["last_accessed"] = now_iso
-        # Numeric ts the demote query filters on ({"last_accessed_ts": {"$lt": cutoff}}).
-        # Without it, ingested chunks never match the demote query and never age (A2).
-        metadata["last_accessed_ts"] = now.timestamp()
-        metadata["access_count"] = 0
-
-        # 3. Chunk text (semantic chunking for long texts, single chunk for short)
-        text_chunks = self._chunk_text(text, metadata)
-        if not text_chunks:
-            text_chunks = [text]  # Fallback: use original text as single chunk
-
-        # 4. Process each chunk: ID → embed → index → graph
-        all_entity_stats: Dict[str, Any] = {
-            "entities_added": 0,
-            "relationships_created": 0,
-            "entity_types": [],
-        }
-        # K5: every chunk id is known, and recorded, before the first write
-        chunk_ids = [
-            self._make_chunk_id(chunk_text, source, f"{now_iso}:{idx}")
-            for idx, chunk_text in enumerate(text_chunks)
-        ]
-        durable_ack.record_plan(
-            self._indexer, chunk_ids, bool(self._entity_service and self._graph_service)
-        )
-
-        for idx, chunk_text in enumerate(text_chunks):
-            chunk_id = chunk_ids[idx]
-
-            # Generate embedding
-            embedding = self._encode_single_chunk(chunk_text)
-
-            # Index to vector store
-            chunk_meta = {
-                **metadata,
-                "chunk_index": idx,
-                "total_chunks": len(text_chunks),
-                "parent_text_length": len(text),
-            }
-            chunk = {
-                "text": chunk_text,
-                "file_path": metadata.get("file_path", "/memory/stored.md"),
-                "chunk_index": idx,
-                "metadata": chunk_meta,
-                "id": chunk_id,
-            }
-            digests = self._indexer.index_chunks([chunk], [embedding])
-            if isinstance(digests, dict):  # verified from a fresh read inside the indexer
-                durable_ack.record_fact(self._indexer, chunk_id, "vector", digests.get(chunk_id))
-
-            # Entity extraction → graph population
-            stats = self._populate_graph(chunk_id, chunk_text, chunk_meta)
-            if stats.get("error"):
-                return {
-                    "success": False,
-                    "error": f"Partial ingestion: vector chunks may already be stored; {stats['error']}",
-                    "chunk_ids": chunk_ids[: idx + 1],
-                }
-            all_entity_stats["entities_added"] += stats.get("entities_added", 0)
-            all_entity_stats["relationships_created"] += stats.get(
-                "relationships_created", 0
-            )
-            for et in stats.get("entity_types", []):
-                if et not in all_entity_stats["entity_types"]:
-                    all_entity_stats["entity_types"].append(et)
-
-        entity_stats = all_entity_stats
-
-        # K5: no acknowledgement while any planned chunk lacks a verified read-back
-        missing = durable_ack.unverified_chunks(self._indexer)
-        if missing:
-            return {
-                "success": False,
-                "error": f"{durable_ack.MARK}: no verified read-back for chunk(s) {', '.join(missing)}",
-                "chunk_ids": chunk_ids,
-            }
-
-        # 7. Log event (log all chunk IDs, not just last)
-        self._log_event(
-            text, metadata, ",".join(chunk_ids) if chunk_ids else "none", entity_stats
-        )
-
-        # 8. Lifecycle maintenance (non-critical)
-        self._run_lifecycle_maintenance()
-
-        elapsed_ms = (time.monotonic() - t0) * 1000
-        return {
+        if not isinstance(text, str) or not text.strip():
+            return {"success": False, "status": "invalid", "error": "Empty text - nothing to ingest"}
+        try:
+            caller = idem_v2.caller_metadata(metadata, os.getenv("MEMORY_MCP_PROJECT"))
+        except ValueError as e:
+            return {"success": False, "status": "invalid", "error": f"Invalid metadata: {e}"}
+        try:
+            store = self._store()
+            manifest = store.bind()
+            if self._settle_journal(store):  # F6: never verify or write around unfinished lifecycle work
+                manifest = store.manifest()
+            ident = idem_v2.identity(text, caller)
+            key = idem_v2.note_key(ident)
+            plan, plan_bytes = store.plan(key, ident)
+            if plan is None:
+                if store.complete_path(key).exists():
+                    raise Uncertain("completion receipt present without its plan")
+                plan, plan_bytes = self._freeze_plan(store, manifest, text, caller, ident, key, source, generated)
+                manifest = store.manifest()
+            elif durable_ack.digest(plan["caller"]) != durable_ack.digest(caller):
+                return {"success": False, "status": "conflict",
+                        "error": "this note is already stored with other metadata; nothing was written"}
+            complete = store.completed(key, plan_bytes)
+            ids = [c["id"] for c in plan["chunks"]]
+            durable_ack.record_plan(self._indexer, ids, self._graph_enabled())
+            self._idem_checkpoint("plan")
+            found = self._verify(store, manifest, plan, plan_bytes, complete)
+            if complete:
+                self._record_facts(found)
+            else:
+                self._repair(store, plan, plan_bytes, found)
+        except Exception as e:  # BaseException (a crash, a kill) is never caught: no compensating writes
+            return {"success": False, "status": "uncertain", "error": f"{durable_ack.MARK}: {e}"}
+        first = plan["chunks"][0]["metadata"]
+        reply = {
             "success": True,
-            "chunk_id": chunk_ids[0] if chunk_ids else None,
-            "chunk_ids": chunk_ids,
-            "chunks_stored": len(text_chunks),
-            "stored_at": now_iso,
+            "status": "already_stored" if complete else "stored",
+            "chunk_id": ids[0],
+            "chunk_ids": ids,
+            "chunks_stored": len(ids),
+            "stored_at": first.get("stored_at"),
             "text_length": len(text),
-            "metadata": metadata,
-            "entities": entity_stats,
-            "lifecycle_tier": metadata["lifecycle_tier"],
-            "elapsed_ms": round(elapsed_ms, 1),
+            "metadata": first,
+            "lifecycle_tier": first.get("lifecycle_tier", "hot"),
+            "entities": self._entity_stats(plan),
+            "elapsed_ms": round((time.monotonic() - t0) * 1000, 1),
         }
+        if complete:
+            reply["resolutions"] = found["resolutions"]
+        return reply
+
+    @staticmethod
+    def _entity_stats(plan: Dict[str, Any]) -> Dict[str, Any]:
+        """The reply's entity counts (the pre-1C shape), from the frozen plan: the same for a first write and a
+        verified repeat. Per chunk: its entity targets and its edges, summed; entity types in first-seen order."""
+        stats: Dict[str, Any] = {"entities_added": 0, "relationships_created": 0, "entity_types": []}
+        for chunk in plan["chunks"]:
+            entities = [n for n in chunk["graph"]["nodes"] if n["id"] != chunk["id"] and n.get("type") == "entity"]
+            stats["entities_added"] += len(entities)
+            stats["relationships_created"] += len(chunk["graph"]["edges"])
+            for node in entities:
+                if node.get("entity_type") and node["entity_type"] not in stats["entity_types"]:
+                    stats["entity_types"].append(node["entity_type"])
+        return stats
+
+    def _store(self) -> idem_v2.IdemStore:
+        store = idem_v2.IdemStore.for_indexer(self._indexer, self._kv_store)
+        if store is None:
+            raise RuntimeError("the idempotent store needs a vector store in a real directory")
+        return store
+
+    def _mutation_lock(self):
+        """The lifecycle manager's lock: ingestion and lifecycle mutations share one serialization boundary."""
+        lock = getattr(self._lifecycle_manager, "_mutation_lock", None)
+        return lock if lock is not None else self._own_lock
+
+    def _graph_enabled(self) -> bool:
+        return bool(self._entity_service and self._graph_service)
+
+    def _load_persisted_graph(self) -> None:
+        """Graph effects are never applied to a graph that was not loaded: saving it would replace graph.json."""
+        data_dir = getattr(self._graph_service, "data_dir", None)
+        if isinstance(data_dir, (str, Path)) and (Path(data_dir) / "graph.json").exists():
+            if self._graph_service.graph.number_of_nodes() == 0:
+                self._graph_service.load_graph()
+
+    # ------------------------------------------------------------------
+    # Planning (first write only)
+    # ------------------------------------------------------------------
+
+    def _freeze_plan(self, store, manifest, text, caller, ident, key, source, generated) -> Tuple[Dict[str, Any], bytes]:
+        """Chunk, embed and extract once; write the sidecar, publish it, then write the immutable plan."""
+        parts = self._chunk_text(text, caller)
+        ids = idem_v2.chunk_ids(ident, parts)
+        vectors = idem_v2.as_vectors(self._embedder.encode(parts), len(parts))
+        spec = idem_v2.embedder_spec(self._embedder, len(vectors[0]))
+        idem_v2.conform(spec, vectors)
+        if manifest is None:
+            manifest = store.new_manifest(spec)
+        elif idem_v2.canonical(manifest["spec"]) != idem_v2.canonical(spec):
+            raise Uncertain(f"the embedder ({spec['model_id']}) is not the active generation's "
+                            f"({manifest['spec']['model_id']}); nothing was written")
+        base = self._row_metadata(text, caller, source, generated)
+        graphs = self._plan_graph(store, ids, parts, base)
+        chunks = [
+            {"id": cid, "text": part, "graph": graph,
+             "metadata": dict(base, chunk_index=i, total_chunks=len(parts), v2_note_key=key, v2_chunk_id=cid)}
+            for i, (cid, part, graph) in enumerate(zip(ids, parts, graphs))
+        ]
+        plan = {"version": idem_v2.VERSION, "key": key, "identity": ident, "caller": caller, "chunks": chunks,
+                "event_id": "ie2:" + key[4:]}
+        plan_bytes = idem_v2.canonical(plan).encode("ascii")
+        entries = [dict(original_id=cid, current_id=cid, text_sha256=idem_v2.sha256(part), state="active", vector=v)
+                   for cid, part, v in zip(ids, parts, vectors)]
+        # Sidecar and manifest first: a crash before the plan leaves only an unbound sidecar, and the next call
+        # plans afresh. The plan is the last file of planning and the first thing every later call reads.
+        store.write_sidecar(manifest, key, idem_v2.sha256(plan_bytes), entries)
+        store.publish(manifest)
+        idem_v2.write_atomic(store.plan_path(key), plan_bytes)
+        return json.loads(plan_bytes), plan_bytes
+
+    def _row_metadata(self, text: str, caller: Dict[str, Any], source: str, generated: Dict[str, Any]) -> Dict[str, Any]:
+        now = idem_v2.utcnow()
+        iso = now.isoformat()
+        classification = self._classify(text, caller)
+        row = {k: v for k, v in generated.items() if k not in caller and k not in _RESERVED}
+        row.update(caller)
+        row.update(
+            project=idem_v2.canonical(caller["project"]),  # exact set membership, never substring matching
+            file_path=caller.get("file_path", "/memory/stored.md"),
+            stored_at=iso,
+            source=source,
+            lifecycle_tier=classification.get("tier", "hot"),
+            decay_score=classification.get("decay_score", 1.0),
+            stage=classification.get("lifecycle_stage", "active"),
+            last_accessed=iso,
+            # Numeric ts the demote query filters on ({"last_accessed_ts": {"$lt": cutoff}}) (A2).
+            last_accessed_ts=now.timestamp(),
+            access_count=0,
+            parent_text_length=len(text),
+        )
+        return VectorIndexer.sanitize_metadata(row)
+
+    def _plan_graph(self, store, ids: List[str], parts: List[str], base: Dict[str, Any]) -> List[Dict[str, Any]]:
+        """Each chunk's graph effects, extracted into a scratch graph that is never saved. Target attributes are
+        read after the whole note, so applying the chunks in order ends in exactly the planned graph."""
+        if not self._graph_enabled():
+            return [{"nodes": [], "edges": []} for _ in ids]
+        from .graph_service import GraphService
+
+        scratch = GraphService(str(store.data))
+        for cid, part in zip(ids, parts):
+            scratch.add_chunk_node(cid, {"text": part[:500], "file_path": base["file_path"],
+                                         "timestamp": base["stored_at"]})
+            self._entity_service.add_entities_to_graph(cid, part, scratch)
+        g, out = scratch.graph, []
+        for cid in ids:
+            targets = sorted(g.successors(cid))
+            nodes = [dict(g.nodes[cid], id=cid)] + [dict(g.nodes[t], id=t) for t in targets]
+            edges = [dict(g.edges[cid, t], source=cid, target=t) for t in targets]
+            out.append(json.loads(idem_v2.canonical({"nodes": nodes, "edges": edges})))
+        return out
+
+    # ------------------------------------------------------------------
+    # Verification (every call) and repair (incomplete plans only)
+    # ------------------------------------------------------------------
+
+    def _verify(self, store, manifest, plan, plan_bytes, complete: bool) -> Dict[str, Any]:
+        """Check every authority against the receipt; Uncertain names the first one that does not match."""
+        if manifest is None:
+            raise Uncertain("no active generation manifest")
+        entries = store.sidecar(manifest, plan["key"], plan_bytes)
+        ids = [c["id"] for c in plan["chunks"]]
+        if set(entries) != set(ids):
+            raise Uncertain("sidecar does not cover the planned chunks")
+        marks = {cid: store.marker(cid) for cid in ids}
+        if complete and any(mk is None for mk in marks.values()):
+            raise Uncertain("lifecycle lineage missing for a completed note")
+        currents = {cid: ((mk["current_ids"] or [None])[0] if mk else cid) for cid, mk in marks.items()}
+        # 1C r3 (Assayer HIGH-2): the originals themselves and every survivor an archived original names ('via')
+        # are read too, so a row that the lineage says is gone can never read as absent
+        holders = {mk["via"] for mk in marks.values() if mk and "via" in mk}
+        rows = store.rows(sorted({c for c in currents.values() if c} | set(ids) | holders), note_key=plan["key"])
+        nodes, edges = self._disk_graph()
+        found: Dict[str, Any] = {"chunks": [], "resolutions": []}
+        for c in plan["chunks"]:
+            cid, mk, entry = c["id"], marks[c["id"]], entries[c["id"]]
+            state, current = (mk["state"] if mk else "active"), currents[cid]
+            row = rows.get(current) if current else None
+            if state in KV_STATES:
+                held = store.kv_json(store.held_key(cid, mk))
+                if (cid in rows or mk.get("via", cid) in rows or held is None or entry["values"] is not None
+                        or entry["state"] != state
+                        or idem_v2.sha256(held["text"]) != entry["text_sha256"]):
+                    raise Uncertain(f"{state} representation of {cid} differs from its lineage")
+                resolved: List[str] = []
+            else:
+                if current != cid and cid in rows:
+                    raise Uncertain(f"merged-away original {cid} is still a stored row")
+                self._check_row(cid, c, entry, state, current, row, complete)
+                if state != "consolidated":
+                    self._check_graph(cid, c, nodes, edges, complete, row is not None)
+                resolved = [current]
+            found["chunks"].append({"chunk": c, "state": state, "marker": mk, "row": row,
+                                    "current": current, "values": entry["values"], "node": cid in nodes})
+            found["resolutions"].append({"original_id": cid, "state": state, "current_ids": resolved})
+        planned = set(ids)
+        if any(rid not in planned and r["metadata"].get("v2_note_key") == plan["key"]
+               and r["metadata"].get("v2_chunk_id") in planned for rid, r in rows.items()):
+            raise Uncertain("duplicate physical identity: another row carries a planned chunk id")
+        events = self._matching_events(plan["event_id"], ids)
+        want = (plan["event_id"], "chunk_added", {"chunk_ids": ids, "v2_note_key": plan["key"]})
+        if events is not None and (len(events) > 1 or any(e != want for e in events) or (complete and not events)):
+            raise Uncertain("logical ingestion event differs from its plan")
+        return found
+
+    @staticmethod
+    def _check_row(cid, chunk, entry, state, current, row, complete) -> None:
+        if entry["state"] == "unmaterialized":
+            raise Uncertain(f"incomplete generation-1 plan: chunk {cid} never materialized" if row is None
+                            else f"sidecar has no vector for stored chunk {cid}")
+        if entry["state"] != state or entry["current_id"] != current:
+            raise Uncertain(f"sidecar binding of {cid} differs from its lineage")
+        if row is None:
+            if complete or state != "active":
+                raise Uncertain(f"stored row of {cid} is missing")
+            return
+        if idem_v2.sha256(row["text"]) != entry["text_sha256"]:
+            raise Uncertain(f"document of {cid} differs from its receipt")
+        problem = idem_v2.vector_problem(row["embedding"])  # carried requirement: zero or non-finite is refused
+        if problem:
+            raise Uncertain(f"stored vector of {cid} is unusable: {problem}")
+        if not idem_v2.same_vector(row["embedding"], entry["values"]):
+            raise Uncertain(f"embedding of {cid} differs from the active generation's sidecar")
+        if state == "consolidated":
+            return  # a survivor holds merged text and merged metadata
+        planned = chunk["metadata"]
+        allowed = {state, planned.get("stage")} if state == "active" else {state}
+        if (durable_ack.digest({k: v for k, v in row["metadata"].items() if k not in LIFECYCLE_KEYS})
+                != durable_ack.digest({k: v for k, v in planned.items() if k not in LIFECYCLE_KEYS})
+                or row["metadata"].get("stage") not in allowed):
+            raise Uncertain(f"metadata of {cid} differs from its receipt")
+
+    @staticmethod
+    def _check_graph(cid, chunk, nodes, edges, complete: bool, has_row: bool) -> None:
+        planned = chunk["graph"]
+        if not planned["nodes"]:
+            return
+        node = nodes.get(cid)
+        if node is None:
+            if complete:
+                raise Uncertain(f"graph node of {cid} is missing")
+            return
+        if not has_row:
+            raise Uncertain(f"graph holds {cid} without its vector row")
+        want = {n["id"]: {k: v for k, v in n.items() if k != "id"} for n in planned["nodes"]}
+        if durable_ack.digest(node) != durable_ack.digest(want[cid]):
+            raise Uncertain(f"graph node of {cid} differs from its receipt")
+        for nid, attrs in want.items():
+            got = nodes.get(nid)
+            # shared targets: existence and type only; other notes may change their attributes
+            if nid != cid and (got is None or got.get("type") != attrs.get("type")
+                               or got.get("entity_type") != attrs.get("entity_type")):
+                raise Uncertain(f"graph target {nid} of {cid} differs from its receipt")
+        want_edges = {(e["source"], e["target"]): {k: v for k, v in e.items() if k not in ("source", "target")}
+                      for e in planned["edges"]}
+        got_edges = {k: v for k, v in edges.items() if k[0] == cid}
+        if set(got_edges) != set(want_edges) or any(
+                durable_ack.digest(got_edges[k]) != durable_ack.digest(v) for k, v in want_edges.items()):
+            raise Uncertain(f"graph edges of {cid} differ from its receipt")
+
+    def _disk_graph(self) -> Tuple[Dict[str, Any], Dict[Tuple[str, str], Any]]:
+        """graph.json as persisted (the authority), not the in-memory graph."""
+        if not self._graph_enabled():
+            return {}, {}
+        path = Path(self._graph_service.data_dir) / "graph.json"
+        if not path.exists():
+            return {}, {}
+        try:
+            data = json.loads(path.read_bytes())
+            nodes = {n["id"]: {k: v for k, v in n.items() if k != "id"} for n in data["nodes"]}
+            edges = {(e["source"], e["target"]): {k: v for k, v in e.items() if k not in ("source", "target")}
+                     for e in data.get("links", data.get("edges", []))}
+        except (OSError, ValueError, KeyError, TypeError) as e:
+            raise Uncertain(f"graph.json unreadable: {e}") from None
+        return nodes, edges
+
+    def _matching_events(self, event_id: str, ids: List[str]) -> Optional[List[Tuple[str, str, Any]]]:
+        """(event id, type, parsed data) of the event under the planned id and of every chunk_added event whose
+        data.chunk_ids overlaps these chunks; None without an event log. Unparseable data under the planned id is
+        kept (as None) so that it cannot read as absent."""
+        db = getattr(self._event_log, "db_path", None)
+        if not isinstance(db, (str, Path)):
+            return None
+        clause = " OR ".join("data LIKE ?" for _ in ids)
+        with closing(sqlite3.connect(Path(db).resolve().as_uri() + "?mode=ro", uri=True, timeout=10)) as con:
+            found = con.execute(f"SELECT event_id, event_type, data FROM event_log WHERE event_id=? OR "
+                                f"(event_type='chunk_added' AND ({clause}))",
+                                [event_id] + [f"%{cid}%" for cid in ids]).fetchall()
+        matching = []
+        for eid, etype, data in found:
+            try:
+                parsed = json.loads(data)
+                listed = parsed.get("chunk_ids") or []
+            except (ValueError, AttributeError, TypeError):
+                parsed, listed = None, []
+            if eid == event_id or set(listed) & set(ids):
+                matching.append((eid, etype, parsed))
+        return sorted(matching, key=lambda e: e[0])
+
+    def _repair(self, store, plan, plan_bytes, found) -> None:
+        """Write the proven-missing effects of an incomplete plan, in plan order, from the frozen plan and sidecar."""
+        collection = self._indexer.collection
+        for info in found["chunks"]:
+            chunk, state, row = info["chunk"], info["state"], info["row"]
+            cid = chunk["id"]
+            written = state == "active" and row is None
+            if written:
+                collection.add(ids=[cid], documents=[chunk["text"]], metadatas=[chunk["metadata"]],
+                               embeddings=[info["values"]])
+            self._idem_checkpoint("vector_write", cid)
+            if info["current"] == cid and (written or row is not None):
+                document, meta = (chunk["text"], chunk["metadata"]) if written else (row["text"], row["metadata"])
+                problem, facts = durable_ack.rows_problem(self._indexer, [cid], [document], [meta])
+                if problem:
+                    raise Uncertain(problem)
+                durable_ack.record_fact(self._indexer, cid, "vector", facts.get(cid))
+            self._idem_checkpoint("vector_fact", cid)
+            if self._graph_enabled() and state in ("active", "demoted") and not info["node"]:
+                self._apply_graph(chunk)
+            self._idem_checkpoint("graph_save", cid)
+            if self._graph_enabled() and chunk["graph"]["nodes"]:
+                problem, fact = durable_ack.graph_problem(self._graph_service, cid)
+                if problem:
+                    raise Uncertain(problem)
+                durable_ack.record_fact(self._indexer, cid, "graph", fact)
+            if info["marker"] is None:
+                idem_v2.write_atomic(store.marker_path(cid),
+                                     idem_v2.canonical(idem_v2.marker(cid, "active", [cid])).encode("ascii"))
+            self._idem_checkpoint("graph_fact", cid)
+        if self._event_log is not None:
+            from ..stores.event_log import EventType
+
+            ids = [c["id"] for c in plan["chunks"]]
+            self._event_log.log_event_once(plan["event_id"], EventType.CHUNK_ADDED,
+                                           {"chunk_ids": ids, "v2_note_key": plan["key"]}, datetime.utcnow())
+        self._idem_checkpoint("event")
+        self._verify(store, store.manifest(), plan, plan_bytes, True)
+        idem_v2.write_atomic(store.complete_path(plan["key"]), idem_v2.canonical(
+            {"version": idem_v2.VERSION, "key": plan["key"], "plan_sha256": idem_v2.sha256(plan_bytes)}).encode("ascii"))
+        self._idem_checkpoint("complete")
+
+    def _apply_graph(self, chunk: Dict[str, Any]) -> None:
+        graph = self._graph_service.get_graph()
+        for node in chunk["graph"]["nodes"]:
+            if node["id"] != chunk["id"] and graph.has_node(node["id"]):
+                continue  # 1C r3: a shared target keeps what other notes gave it (verification checks its type only)
+            graph.add_node(node["id"], **{k: v for k, v in node.items() if k != "id"})
+        for edge in chunk["graph"]["edges"]:
+            graph.add_edge(edge["source"], edge["target"],
+                           **{k: v for k, v in edge.items() if k not in ("source", "target")})
+        if not self._graph_service.save_graph(force=True):
+            raise Uncertain(f"graph save failed for {chunk['id']}")
+
+    def _record_facts(self, found: Dict[str, Any]) -> None:
+        """K5 facts for a verified repeat: what reads back now. Nothing is written to any store."""
+        for info in found["chunks"]:
+            cid, row = info["chunk"]["id"], info["row"]
+            if row is None or info["current"] != cid:
+                continue
+            problem, facts = durable_ack.rows_problem(self._indexer, [cid], [row["text"]], [row["metadata"]])
+            if problem:
+                raise Uncertain(problem)
+            durable_ack.record_fact(self._indexer, cid, "vector", facts.get(cid))
+            if self._graph_enabled() and info["node"]:
+                problem, fact = durable_ack.graph_problem(self._graph_service, cid)
+                if not problem:
+                    durable_ack.record_fact(self._indexer, cid, "graph", fact)
 
     # ------------------------------------------------------------------
     # Pipeline steps
@@ -219,30 +590,11 @@ class MemoryIngestionService:
         try:
             file_path = metadata.get("file_path", "/memory/stored.md")
             chunks = self._chunker.chunk_text(text, file_path)
-            if chunks:
-                return [c["text"] for c in chunks if c.get("text")]
-            return [text]
+            parts = [c["text"] for c in chunks or [] if c.get("text")]
+            return parts or [text]
         except Exception as e:
             logger.warning(f"Semantic chunking failed, using single chunk: {e}")
             return [text]
-
-    def _encode_single_chunk(self, text: str) -> List[float]:
-        """Encode one chunk and normalize common ndarray/list return shapes."""
-        embeddings = self._embedder.encode([text], prompt_name=DOCUMENT)
-        if hasattr(embeddings, "tolist"):
-            values = embeddings.tolist()
-            return values[0] if values and isinstance(values[0], list) else values
-
-        embedding = embeddings[0]
-        if hasattr(embedding, "tolist"):
-            return embedding.tolist()
-        return list(embedding)
-
-    @staticmethod
-    def _make_chunk_id(text: str, source: str, timestamp: str) -> str:
-        """Stable, collision-safe chunk ID used across vector + graph stores."""
-        raw = f"{source}:{text}:{timestamp}"
-        return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:32]
 
     def _classify(self, text: str, metadata: Dict[str, Any]) -> Dict[str, Any]:
         """Hot/cold classification. Graceful fallback."""
@@ -253,71 +605,6 @@ class MemoryIngestionService:
         except Exception as e:
             logger.warning(f"Hot/cold classification failed: {e}")
             return {"tier": "hot", "decay_score": 1.0, "lifecycle_stage": "active"}
-
-    def _populate_graph(
-        self, chunk_id: str, text: str, metadata: Dict[str, Any]
-    ) -> Dict[str, Any]:
-        """Extract entities and persist the graph, reporting graph failures."""
-        if not self._entity_service or not self._graph_service:
-            return {"entities_added": 0, "relationships_created": 0, "entity_types": []}
-        try:
-            # Add chunk node to graph
-            self._graph_service.add_chunk_node(
-                chunk_id,
-                {
-                    "text": text[:500],
-                    "file_path": metadata.get("file_path", "/memory/stored.md"),
-                    "timestamp": metadata.get("stored_at"),
-                },
-            )
-
-            # Use EntityService's built-in method (extracts + creates nodes + edges)
-            stats = self._entity_service.add_entities_to_graph(
-                chunk_id, text, self._graph_service
-            )
-
-            # Persist graph to disk (batch save, not per-entity)
-            if not self._graph_service.save_graph():
-                self._graph_service.ensure_loaded()
-                return {"error": "Graph save failed"}
-
-            # K5: graph.json must hold exactly this chunk's node and mention edges
-            problem, graph_digest = durable_ack.graph_problem(self._graph_service, chunk_id)
-            if problem:
-                return {"error": problem}
-            durable_ack.record_fact(self._indexer, chunk_id, "graph", graph_digest)
-
-            return stats
-        except Exception as e:
-            logger.warning(f"Graph population failed: {e}")
-            return {"error": f"Graph population failed: {e}"}
-
-    def _log_event(
-        self,
-        text: str,
-        metadata: Dict[str, Any],
-        chunk_id: str,
-        entity_stats: Dict[str, Any],
-    ) -> None:
-        """Log ingestion event. Non-critical."""
-        if not self._event_log:
-            return
-        try:
-            from src.stores.event_log import EventType
-
-            self._event_log.log_event(
-                EventType.CHUNK_ADDED,
-                {
-                    "chunk_id": chunk_id,
-                    "text_length": len(text),
-                    "project": metadata.get("project"),
-                    "entities_added": entity_stats.get("entities_added", 0),
-                    "lifecycle_tier": metadata.get("lifecycle_tier", "hot"),
-                    "timestamp": metadata.get("stored_at"),
-                },
-            )
-        except Exception as e:
-            logger.warning(f"Event logging failed: {e}")
 
     def _run_lifecycle_maintenance(self) -> None:
         """Demote stale + archive demoted. Non-critical."""

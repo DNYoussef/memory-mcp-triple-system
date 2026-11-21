@@ -117,6 +117,17 @@ class EventLog:
             logger.error(f"Failed to log event: {e}")
             return False
 
+    def log_event_once(
+        self, event_id: str, event_type: EventType, data: Dict[str, Any], timestamp: datetime
+    ) -> None:
+        """1C: one row per logical event, keyed by a stable id; a repeat is a no-op. Raises on failure."""
+        conn = self._get_connection()
+        conn.execute(
+            "INSERT OR IGNORE INTO event_log (event_id, event_type, timestamp, data) VALUES (?, ?, ?, ?)",
+            (event_id, event_type.value, timestamp.isoformat(), json.dumps(data)),
+        )
+        conn.commit()
+
     def query_by_timerange(
         self,
         start_time: datetime,
@@ -182,7 +193,7 @@ class EventLog:
             cursor.execute(
                 """
                 DELETE FROM event_log
-                WHERE timestamp < ?
+                WHERE timestamp < ? AND event_id NOT LIKE 'ie2:%'
             """,
                 (cutoff.isoformat(),),
             )

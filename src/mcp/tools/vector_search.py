@@ -10,7 +10,7 @@ from loguru import logger
 
 from ...chunking.semantic_chunker import SemanticChunker
 from ...indexing.embedding_pipeline import QUERY, EmbeddingPipeline, get_embedder
-from ...indexing.vector_indexer import VectorIndexer, resolve_persist_dir
+from ...indexing.vector_indexer import VectorIndexer, cosine_distance_scale, resolve_persist_dir
 
 
 def _require_config_section(config: Dict[str, Any], section: str) -> None:
@@ -78,12 +78,9 @@ class VectorSearchTool:
         """Lazy load vector indexer."""
         if self._indexer is None:
             vector_config = self.config["storage"]["vector_db"]
-            # Single resolver so stdio and HTTP open the same store. Env
-            # (CHROMA_PERSIST_DIR / MEMORY_MCP_DATA_DIR) wins over the config
-            # default, matching service_wiring._get_data_dir precedence.
-            persist_directory = resolve_persist_dir(
-                default=vector_config.get("persist_directory") or "/data/chroma"
-            )
+            # Single resolver so stdio and HTTP open the same store, under the
+            # same root as graph, KV and events (service_wiring._get_data_dir).
+            persist_directory = resolve_persist_dir(storage=self.config["storage"])
             self._indexer = VectorIndexer.get_instance(
                 persist_directory=persist_directory,
                 collection_name=vector_config.get("collection_name", "memory_chunks"),
@@ -147,8 +144,8 @@ class VectorSearchTool:
         if search_results["ids"] and len(search_results["ids"][0]) > 0:
             for i in range(len(search_results["ids"][0])):
                 metadata = search_results["metadatas"][0][i]
-                # Chroma collection uses cosine distance: distance = 1 - cosine.
-                distance = search_results["distances"][0][i]
+                # cosine distance (1 - cosine) whatever the collection's space (1C r3: a migrated generation may be l2)
+                distance = search_results["distances"][0][i] * cosine_distance_scale(self.indexer.collection)
                 similarity = max(0.0, min(1.0, 1.0 - distance))
 
                 results.append(

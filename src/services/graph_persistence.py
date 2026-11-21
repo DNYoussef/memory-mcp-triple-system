@@ -10,9 +10,39 @@ NASA Rule 10 Compliant: All functions <=60 LOC
 from pathlib import Path
 from typing import Optional
 import json
+import os
 import threading
+import time
 import networkx as nx
 from loguru import logger
+
+# 1B: on Windows os.replace fails while another handle holds graph.json open (a reader, a backup copy, an AV
+# scan). Retry that briefly; a hold longer than this is not transient and the save fails, prior file intact.
+REPLACE_RETRY_S = 2.0
+REPLACE_RETRY_STEP_S = 0.05
+
+
+def _replace(tmp: Path, target: Path) -> None:
+    deadline = time.monotonic() + REPLACE_RETRY_S
+    while True:
+        try:
+            os.replace(tmp, target)
+            return
+        except PermissionError:
+            if os.name != "nt" or time.monotonic() >= deadline:
+                raise
+            time.sleep(REPLACE_RETRY_STEP_S)
+
+
+def _fsync_dir(path: Path) -> None:
+    """Make the rename durable. Windows cannot open a directory with os.open, so there it is skipped."""
+    if os.name == "nt":
+        return
+    fd = os.open(path, os.O_RDONLY)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
 
 
 class GraphPersistence:
@@ -55,6 +85,7 @@ class GraphPersistence:
             if not force and not self._dirty:
                 logger.debug("Graph not dirty, skipping save")
                 return True
+            tmp = None
             try:
                 if file_path is None:
                     file_path = self.data_dir / "graph.json"
@@ -63,8 +94,16 @@ class GraphPersistence:
 
                 data = nx.node_link_data(self.graph)
 
-                with open(file_path, "w") as f:
+                # 1B: write a sibling temp file and replace, so an interrupted save leaves the prior graph.
+                # Named per process and thread: two writers never share a temp file.
+                tmp = file_path.with_name(f"{file_path.name}.{os.getpid()}-{threading.get_ident()}.tmp")
+                with open(tmp, "w") as f:
                     json.dump(data, f, indent=2)
+                    f.flush()
+                    os.fsync(f.fileno())
+                _replace(tmp, file_path)
+                tmp = None
+                _fsync_dir(file_path.parent)
 
                 self._dirty = False
                 logger.info(f"Saved graph to {file_path}")
@@ -72,6 +111,12 @@ class GraphPersistence:
             except Exception as e:
                 logger.error(f"Save failed: {e}")
                 return False
+            finally:
+                if tmp is not None:
+                    try:
+                        tmp.unlink(missing_ok=True)
+                    except OSError as e:
+                        logger.error(f"Could not remove temp graph file {tmp}: {e}")
 
     def load(self, file_path: Optional[Path] = None) -> Optional[nx.DiGraph]:
         """Load graph from JSON file. Thread-safe."""

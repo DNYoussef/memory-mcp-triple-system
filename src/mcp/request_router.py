@@ -49,14 +49,13 @@ def _validate_metadata(metadata: Dict[str, Any]) -> tuple[bool, List[str]]:
 
 
 def _autofill_metadata(metadata: Dict[str, Any], missing: List[str]) -> Dict[str, Any]:
-    """Autofill missing metadata tags."""
-    now = datetime.utcnow().isoformat()
+    """Autofill missing metadata tags.
+
+    1C: the same values as the HTTP transport. No date is generated into the caller's metadata (generated clocks
+    never enter a note's identity), and an omitted project is left to the ingestion service, which applies the
+    configured default (MEMORY_MCP_PROJECT) or "untagged"."""
     if "who" in missing:
-        metadata["who"] = "unknown:mcp-client"
-    if "when" in missing:
-        metadata["when"] = now
-    if "project" in missing:
-        metadata["project"] = "untagged"
+        metadata["who"] = "unknown"
     if "why" in missing:
         metadata["why"] = "unspecified"
     return metadata
@@ -84,9 +83,9 @@ def _enrich_metadata_with_tagging(metadata: Dict[str, Any]) -> Dict[str, Any]:
     timestamp_unix = int(now.timestamp())
     timestamp_readable = now.strftime("%Y-%m-%d %H:%M:%S")
 
-    project = os.environ.get(
-        "MEMORY_MCP_PROJECT",
-        metadata.get("project", metadata.get("PROJECT", "memory-mcp-triple-system")),
+    # 1C: an explicit project wins over the environment default (the old order let MEMORY_MCP_PROJECT overwrite it)
+    project = metadata.get("project", metadata.get("PROJECT")) or os.environ.get(
+        "MEMORY_MCP_PROJECT", "memory-mcp-triple-system"
     )
     intent = metadata.get("intent", metadata.get("why", metadata.get("WHY", "storage")))
 
@@ -239,9 +238,12 @@ def handle_memory_store(
     try:
         enriched_metadata = _enrich_metadata_with_tagging(metadata)
         enriched_metadata["confidence"] = _assign_confidence(enriched_metadata)
+        # 1C: identity sees only the caller's metadata; the tagging fields (generated clocks included) are row
+        # fields that the first write freezes, so a repeat sends the same identity on both transports.
+        generated = {k: v for k, v in enriched_metadata.items() if k not in metadata}
 
         ingestion = _get_ingestion_service(tool)
-        result = ingestion.ingest(text=text, metadata=enriched_metadata, source="stdio")
+        result = ingestion.ingest(text=text, metadata=metadata, source="stdio", generated=generated)
         if not result.get("success"):
             return {
                 "content": [
@@ -253,16 +255,19 @@ def handle_memory_store(
                 "isError": True,
             }
 
-        returned_meta = result.get("metadata", enriched_metadata)
-        tagging_info = f"Tagged: WHO={returned_meta['agent_name']}, PROJECT={returned_meta['project']}"
-        lifecycle_info = f"Lifecycle: {result.get('lifecycle_tier', returned_meta.get('lifecycle_tier', 'hot'))}"
+        # The reply keeps its "Stored memory: " start for every success, a verified repeat included: the hooks'
+        # success parser (hooks/post_tool_handler.py) keys on it.
+        # 1C r3: the project the store recorded (a JSON array string), not the display default of the tagging
+        tagging_info = f"Tagged: WHO={enriched_metadata['agent_name']}, PROJECT={_recorded_project(result)}"
+        lifecycle_info = f"Lifecycle: {result.get('lifecycle_tier', 'hot')}"
         chunk_info = f"Chunks: {', '.join(result.get('chunk_ids', []))}"
+        repeat_info = "\nStatus: already stored (verified, nothing changed)" if result.get("status") == "already_stored" else ""
 
         return {
             "content": [
                 {
                     "type": "text",
-                    "text": f"Stored memory: {text[:100]}...\n{tagging_info}\n{lifecycle_info}\n{chunk_info}",
+                    "text": f"Stored memory: {text[:100]}...\n{tagging_info}\n{lifecycle_info}\n{chunk_info}{repeat_info}",
                 }
             ],
             "isError": False,
@@ -271,6 +276,16 @@ def handle_memory_store(
 
     except Exception as e:
         return _text_result(f"Memory store error: {e}", True)
+
+
+def _recorded_project(result: Dict[str, Any]) -> str:
+    """The project labels the ingestion service stored for this note, comma-joined."""
+    stored = (result.get("metadata") or {}).get("project")
+    try:
+        labels = json.loads(stored) if isinstance(stored, str) else stored
+    except ValueError:
+        labels = stored
+    return ",".join(map(str, labels)) if isinstance(labels, list) else str(labels)
 
 
 def _get_ingestion_service(tool: "NexusSearchTool"):
@@ -282,8 +297,10 @@ def _get_ingestion_service(tool: "NexusSearchTool"):
     from ..services.memory_ingestion_service import MemoryIngestionService
 
     vector_tool = tool.vector_search_tool
+    from ..indexing.embedding_pipeline import DocumentEmbedder
+
     service = MemoryIngestionService(
-        embedder=vector_tool.embedder,
+        embedder=DocumentEmbedder(lambda: vector_tool.embedder),
         indexer=vector_tool.indexer,
         graph_service=getattr(tool, "graph_service", None),
         entity_service=getattr(tool, "entity_service", None),
@@ -1180,11 +1197,9 @@ def handle_call_tool(
         if result.get("isError"):
             trace.error = trace.output or "tool error"
             trace.error_type = "system_error"
-        data_dir = os.getenv(
-            "MEMORY_MCP_DATA_DIR",
-            tool.config.get("storage", {}).get("data_dir", "/data"),
-        )
-        trace.log(db_path=f"{data_dir}/query_traces.db")
+        from ..stores.durable_ack import resolve_data_root
+
+        trace.log(db_path=str(resolve_data_root(tool.config.get("storage")) / "query_traces.db"))
     except Exception as exc:
         logger.warning(f"query-trace log failed: {exc}")
     return result

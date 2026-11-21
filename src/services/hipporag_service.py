@@ -7,6 +7,7 @@ retrieval. Uses knowledge graph + PPR instead of flat vector similarity.
 NASA Rule 10 Compliant: All functions ≤60 LOC
 """
 
+import json
 from dataclasses import dataclass
 from typing import List, Dict, Any, Optional, Tuple
 from loguru import logger
@@ -272,6 +273,71 @@ class HippoRagService:
                 candidates.append(norm)
 
         return self._match_entities_to_nodes(candidates)
+
+    def retrieve_from_task(
+        self, bead: Any, indexer: Any, project: Any = None, max_hops: int = 1, top_k: int = 20
+    ) -> Dict[str, Any]:
+        """Memories of one task (oracle-v2 CONTRACT, task recall), read-only.
+
+        Seeds: every row whose metadata bead is exactly `bead` (the vector store is the seed authority; no Beads
+        call). From the seeds' entities, follow entity->entity relations up to max_hops, collect the memories
+        that mention any reached entity, keep the eligible ones (exact project membership; project=None means
+        every project), THEN cut to top_k. Text and tags come from the vector store, never from the graph.
+        status: ok, degraded (a seed has no graph node; direct memories are still returned) or invalid."""
+        from ..stores.idem_v2 import valid_bead
+
+        def bad_project(value: Any) -> bool:
+            return value is not None and (not isinstance(value, str) or not value.strip()
+                                          or any(ord(c) < 32 or ord(c) == 127 for c in value))
+
+        if (not valid_bead(bead) or bad_project(project) or not isinstance(max_hops, int) or max_hops < 0
+                or not isinstance(top_k, int) or top_k <= 0):
+            return {"status": "invalid", "results": [], "seed_ids": []}
+
+        def eligible(meta: Dict[str, Any]) -> bool:
+            if project is None:
+                return True
+            stored = meta.get("project")
+            try:
+                labels = json.loads(stored) if isinstance(stored, str) else stored
+            except ValueError:
+                labels = stored  # a legacy scalar project label
+            labels = labels if isinstance(labels, list) else [labels]
+            return project in labels
+
+        include = ["documents", "metadatas"]
+        got = indexer.collection.get(where={"bead": bead}, include=include)
+        rows = {cid: (text, meta or {}) for cid, text, meta in zip(got["ids"], got["documents"], got["metadatas"])
+                if eligible(meta or {})}
+        seeds = sorted(rows)
+        graph = self.graph_service.get_graph()
+        degraded = any(cid not in graph for cid in seeds)
+
+        def entities_of(nodes) -> set:
+            return {t for n in nodes if n in graph for t in graph.successors(n)
+                    if graph.nodes[t].get("type") == "entity"}
+
+        hop = {e: 0 for e in entities_of(seeds)}
+        frontier = set(hop)
+        for distance in range(1, max_hops + 1):
+            frontier = {e for e in entities_of(frontier) if e not in hop}
+            hop.update({e: distance for e in frontier})
+        reached: Dict[str, int] = {}
+        for entity, distance in hop.items():
+            for cid in graph.predecessors(entity):
+                if graph.nodes[cid].get("type") == "chunk" and cid not in rows:
+                    reached[cid] = min(distance, reached.get(cid, distance))
+        if reached:
+            more = indexer.collection.get(ids=sorted(reached), include=include)
+            for cid, text, meta in zip(more["ids"], more["documents"], more["metadatas"]):
+                if eligible(meta or {}):
+                    rows[cid] = (text, meta or {})
+        # seeds score 1; a memory found through an entity d edges away from a seed's entity scores 1/(d + 2)
+        scored = sorted(((1.0 if cid in seeds else 1.0 / (reached[cid] + 2), cid) for cid in rows),
+                        key=lambda item: (-item[0], item[1]))
+        results = [{"chunk_id": cid, "text": rows[cid][0], "score": score, "metadata": rows[cid][1]}
+                   for score, cid in scored[:top_k]]
+        return {"status": "degraded" if degraded else "ok", "results": results, "seed_ids": seeds}
 
     def retrieve_multi_hop(
         self, query: str, max_hops: int = 3, top_k: int = 5

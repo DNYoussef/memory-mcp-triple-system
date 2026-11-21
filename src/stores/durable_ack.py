@@ -255,11 +255,63 @@ def record_path(data_dir) -> Path:
     return Path(data_dir) / RECORD_FILE
 
 
-def _data_dir(indexer) -> Optional[Path]:
+def _storage_pair(root: Optional[str], chroma: Optional[str], names: Tuple[str, str]) -> Tuple[str, str]:
+    if root and chroma and Path(chroma).resolve() != (Path(root) / "chroma").resolve():
+        raise ValueError(f"{names[1]}={chroma} is not {names[0]}/chroma ({names[0]}={root}); set one data directory")
+    if root:
+        return root, chroma or os.path.join(root, "chroma")
+    parent = os.path.dirname(str(chroma).rstrip("/\\"))
+    return parent or str(Path(chroma).resolve().parent), str(chroma)  # 1C r3: a bare relative folder too
+
+
+def resolve_storage(storage: Optional[Dict[str, Any]] = None,
+                    default: Tuple[str, str] = ("/data", "/data/chroma")) -> Tuple[str, str]:
+    """(data root, Chroma folder): THE locations (1C, CONTRACT data-dir rule). Graph, KV, events, the v2 receipts
+    and this outcome record live in the root; the root is always the Chroma folder's parent.
+
+    The environment decides when it names anything: MEMORY_MCP_DATA_DIR names the root, a legacy
+    CHROMA_PERSIST_DIR alone names the Chroma folder. Otherwise the config pair decides (storage.data_dir,
+    storage.vector_db.persist_directory), else the Railway default. Within each layer both values must agree:
+    ValueError, before any store is constructed. (The environment overriding the config is the documented
+    precedence, config/memory-mcp.yaml; it is not treated as a conflict.)"""
+    data, chroma = os.getenv("MEMORY_MCP_DATA_DIR"), os.getenv("CHROMA_PERSIST_DIR")
+    if data or chroma:
+        return _storage_pair(data, chroma, ("MEMORY_MCP_DATA_DIR", "CHROMA_PERSIST_DIR"))
+    storage = storage if isinstance(storage, dict) else {}
+    vector = storage.get("vector_db") if isinstance(storage.get("vector_db"), dict) else {}
+    root, chroma = storage.get("data_dir"), vector.get("persist_directory")
+    if root or chroma:
+        return _storage_pair(root, chroma, ("storage.data_dir", "storage.vector_db.persist_directory"))
+    return default
+
+
+def resolve_data_root(storage: Optional[Dict[str, Any]] = None) -> Path:
+    """THE data directory: resolve_storage(storage)[0]."""
+    return Path(resolve_storage(storage)[0])
+
+
+def check_vector_path(persist_directory: str) -> None:
+    """An explicitly given Chroma folder must be the one the environment names (when it names one)."""
+    if not (os.getenv("MEMORY_MCP_DATA_DIR") or os.getenv("CHROMA_PERSIST_DIR")):
+        return
+    chroma = resolve_storage()[1]
+    if Path(persist_directory).resolve() != Path(chroma).resolve():
+        raise ValueError(f"vector store {persist_directory} is not the configured {chroma} "
+                         f"(MEMORY_MCP_DATA_DIR / CHROMA_PERSIST_DIR); set one data directory")
+
+
+def data_root(indexer) -> Optional[Path]:
+    """The data directory of an injected vector store: the parent of its Chroma folder. None for a test double.
+    An environment that names another data directory is a conflict: ValueError, before anything is written."""
     persist = _real_path(getattr(indexer, "persist_directory", None))
     if persist is None:
         return None
-    return Path(os.getenv("MEMORY_MCP_DATA_DIR") or persist.parent)
+    check_vector_path(str(persist))
+    return persist.parent
+
+
+def _data_dir(indexer) -> Optional[Path]:
+    return data_root(indexer)
 
 
 def record_load(data_dir) -> Dict[str, Any]:
@@ -424,7 +476,10 @@ def outcome(record: Dict[str, Any], chroma_db, collection: str, graph_file) -> s
 def worker_outcome(indexer, graph_service) -> str:
     """Worker, on a failed write while still alive: the partition of this call's planned chunks.
     Empty when nothing was planned. Never raises."""
-    data_dir = _data_dir(indexer)
+    try:
+        data_dir = _data_dir(indexer)
+    except ValueError:
+        return UNEVALUATED
     if data_dir is None:
         return ""
     record = record_load(data_dir)
