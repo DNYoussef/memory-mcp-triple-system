@@ -260,7 +260,8 @@ def _storage_pair(root: Optional[str], chroma: Optional[str], names: Tuple[str, 
         raise ValueError(f"{names[1]}={chroma} is not {names[0]}/chroma ({names[0]}={root}); set one data directory")
     if root:
         return root, chroma or os.path.join(root, "chroma")
-    return str(Path(chroma).resolve().parent), str(chroma)  # a bare relative folder too (1C r3)
+    parent = os.path.dirname(str(chroma).rstrip("/\\"))
+    return parent or str(Path(chroma).resolve().parent), str(chroma)  # 1C r3: a bare relative folder too
 
 
 def resolve_storage(storage: Optional[Dict[str, Any]] = None,
