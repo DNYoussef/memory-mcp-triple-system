@@ -338,7 +338,7 @@ def _beads_query_tasks_tool() -> Dict[str, Any]:
     return {
         "name": "beads_query_tasks",
         "version": REGISTRY_VERSION,
-        "description": "Query Beads tasks with filters (status, priority, assignee)",
+        "description": "Query Beads tasks with filters (status, priority, assignee, label, parent)",
         "inputSchema": {
             "type": "object",
             "properties": {
