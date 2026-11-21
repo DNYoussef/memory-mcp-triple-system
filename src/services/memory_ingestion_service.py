@@ -367,10 +367,10 @@ class MemoryIngestionService:
         if any(rid not in planned and r["metadata"].get("v2_note_key") == plan["key"]
                and r["metadata"].get("v2_chunk_id") in planned for rid, r in rows.items()):
             raise Uncertain("duplicate physical identity: another row carries a planned chunk id")
-        matching = self._matching_events(ids)
-        if matching is not None and (len(matching) > 1 or matching not in ([], [plan["event_id"]])
-                                     or (complete and matching != [plan["event_id"]])):
-            raise Uncertain("logical ingestion event differs")
+        events = self._matching_events(plan["event_id"], ids)
+        want = (plan["event_id"], "chunk_added", {"chunk_ids": ids, "v2_note_key": plan["key"]})
+        if events is not None and (len(events) > 1 or any(e != want for e in events) or (complete and not events)):
+            raise Uncertain("logical ingestion event differs from its plan")
         return found
 
     @staticmethod
@@ -444,24 +444,28 @@ class MemoryIngestionService:
             raise Uncertain(f"graph.json unreadable: {e}") from None
         return nodes, edges
 
-    def _matching_events(self, ids: List[str]) -> Optional[List[str]]:
-        """Ids of chunk_added events whose data.chunk_ids overlaps these chunks; None without an event log."""
+    def _matching_events(self, event_id: str, ids: List[str]) -> Optional[List[Tuple[str, str, Any]]]:
+        """(event id, type, parsed data) of the event under the planned id and of every chunk_added event whose
+        data.chunk_ids overlaps these chunks; None without an event log. Unparseable data under the planned id is
+        kept (as None) so that it cannot read as absent."""
         db = getattr(self._event_log, "db_path", None)
         if not isinstance(db, (str, Path)):
             return None
         clause = " OR ".join("data LIKE ?" for _ in ids)
         with closing(sqlite3.connect(Path(db).resolve().as_uri() + "?mode=ro", uri=True, timeout=10)) as con:
-            found = con.execute(f"SELECT event_id, data FROM event_log WHERE event_type='chunk_added' AND ({clause})",
-                                [f"%{cid}%" for cid in ids]).fetchall()
+            found = con.execute(f"SELECT event_id, event_type, data FROM event_log WHERE event_id=? OR "
+                                f"(event_type='chunk_added' AND ({clause}))",
+                                [event_id] + [f"%{cid}%" for cid in ids]).fetchall()
         matching = []
-        for event_id, data in found:
+        for eid, etype, data in found:
             try:
-                listed = json.loads(data).get("chunk_ids") or []
-            except (ValueError, AttributeError):
-                continue
-            if set(listed) & set(ids):
-                matching.append(event_id)
-        return sorted(matching)
+                parsed = json.loads(data)
+                listed = parsed.get("chunk_ids") or []
+            except (ValueError, AttributeError, TypeError):
+                parsed, listed = None, []
+            if eid == event_id or set(listed) & set(ids):
+                matching.append((eid, etype, parsed))
+        return sorted(matching, key=lambda e: e[0])
 
     def _repair(self, store, plan, plan_bytes, found) -> None:
         """Write the proven-missing effects of an incomplete plan, in plan order, from the frozen plan and sidecar."""
