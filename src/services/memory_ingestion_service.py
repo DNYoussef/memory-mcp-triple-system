@@ -360,7 +360,10 @@ class MemoryIngestionService:
         if complete and any(mk is None for mk in marks.values()):
             raise Uncertain("lifecycle lineage missing for a completed note")
         currents = {cid: ((mk["current_ids"] or [None])[0] if mk else cid) for cid, mk in marks.items()}
-        rows = store.rows(sorted({c for c in currents.values() if c}), note_key=plan["key"])
+        # 1C r3 (Assayer HIGH-2): the originals themselves and every survivor an archived original names ('via')
+        # are read too, so a row that the lineage says is gone can never read as absent
+        holders = {mk["via"] for mk in marks.values() if mk and "via" in mk}
+        rows = store.rows(sorted({c for c in currents.values() if c} | set(ids) | holders), note_key=plan["key"])
         nodes, edges = self._disk_graph()
         found: Dict[str, Any] = {"chunks": [], "resolutions": []}
         for c in plan["chunks"]:
@@ -369,11 +372,14 @@ class MemoryIngestionService:
             row = rows.get(current) if current else None
             if state in KV_STATES:
                 held = store.kv_json(store.held_key(cid, mk))
-                if (cid in rows or held is None or entry["values"] is not None or entry["state"] != state
+                if (cid in rows or mk.get("via", cid) in rows or held is None or entry["values"] is not None
+                        or entry["state"] != state
                         or idem_v2.sha256(held["text"]) != entry["text_sha256"]):
                     raise Uncertain(f"{state} representation of {cid} differs from its lineage")
                 resolved: List[str] = []
             else:
+                if current != cid and cid in rows:
+                    raise Uncertain(f"merged-away original {cid} is still a stored row")
                 self._check_row(cid, c, entry, state, current, row, complete)
                 if state != "consolidated":
                     self._check_graph(cid, c, nodes, edges, complete, row is not None)

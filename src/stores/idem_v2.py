@@ -68,6 +68,16 @@ def conform(spec: Dict[str, Any], vectors: Sequence[Sequence[float]]) -> None:
 REPLACE_RETRY_S = 2.0
 
 
+def _current_ids(cid: str, state: Any, ids: List[str]) -> Optional[List[str]]:
+    """The only current_ids a marker in this state may hold (1C r3): none in KV, itself while active or demoted,
+    exactly one survivor when consolidated."""
+    if state in KV_STATES:
+        return []
+    if state in ("active", "demoted"):
+        return [cid]
+    return ids if len(ids) == 1 and is_v2(ids[0]) else None
+
+
 class Uncertain(RuntimeError):
     """A stored authority could not be verified; str() names it."""
 
@@ -298,7 +308,8 @@ class IdemStore:
         if (not isinstance(value, dict) or value.get("version") != VERSION or value.get("original_id") != cid
                 or value.get("state") not in STATES or not isinstance(value.get("current_ids"), list)
                 or not all(isinstance(i, str) for i in value["current_ids"])
-                or ("via" in value and (value["state"] not in KV_STATES or not is_v2(value["via"])))):
+                or ("via" in value and (value["state"] not in KV_STATES or not is_v2(value["via"])))
+                or value["current_ids"] != _current_ids(cid, value["state"], value["current_ids"])):
             raise Uncertain(f"lineage marker of {cid} is malformed")
         return value
 
