@@ -553,16 +553,37 @@ class MemoryIngestionService:
         self._idem_checkpoint("complete")
 
     def _apply_graph(self, chunk: Dict[str, Any]) -> None:
+        """Apply one chunk's planned graph effects and save. 1C r4: when the save fails (False or an exception) the
+        in-memory graph is put back exactly as it was, so no reader and no later save sees unsaved effects; the
+        note stays incomplete and its repair applies them again."""
         graph = self._graph_service.get_graph()
+        undo: List[Tuple[str, Any, Optional[Dict[str, Any]]]] = []  # (node|edge, key, attributes before | None: new)
         for node in chunk["graph"]["nodes"]:
-            if node["id"] != chunk["id"] and graph.has_node(node["id"]):
+            nid = node["id"]
+            if nid != chunk["id"] and graph.has_node(nid):
                 continue  # 1C r3: a shared target keeps what other notes gave it (verification checks its type only)
-            graph.add_node(node["id"], **{k: v for k, v in node.items() if k != "id"})
+            undo.append(("node", nid, dict(graph.nodes[nid]) if graph.has_node(nid) else None))
+            graph.add_node(nid, **{k: v for k, v in node.items() if k != "id"})
         for edge in chunk["graph"]["edges"]:
-            graph.add_edge(edge["source"], edge["target"],
-                           **{k: v for k, v in edge.items() if k not in ("source", "target")})
-        if not self._graph_service.save_graph(force=True):
-            raise Uncertain(f"graph save failed for {chunk['id']}")
+            key = (edge["source"], edge["target"])
+            undo.append(("edge", key, dict(graph.edges[key]) if graph.has_edge(*key) else None))
+            graph.add_edge(*key, **{k: v for k, v in edge.items() if k not in ("source", "target")})
+        try:
+            saved, why = self._graph_service.save_graph(force=True), "save returned False"
+        except Exception as e:
+            saved, why = False, str(e)
+        if saved:
+            return
+        for kind, key, before in reversed(undo):  # edges first, then the nodes they hang on
+            if before is not None:
+                attrs = graph.nodes[key] if kind == "node" else graph.edges[key]
+                attrs.clear()
+                attrs.update(before)
+            elif kind == "node":
+                graph.remove_node(key)
+            else:
+                graph.remove_edge(*key)
+        raise Uncertain(f"graph save failed for {chunk['id']} ({why}); its unsaved effects were taken back")
 
     def _record_facts(self, found: Dict[str, Any]) -> None:
         """K5 facts for a verified repeat: what reads back now. Nothing is written to any store."""
