@@ -28,6 +28,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 from loguru import logger
 
+from ..indexing.embedding_pipeline import CollectionModelMismatchError, DocumentEmbedder, EmbeddingDimensionError
 from ..indexing.vector_indexer import VectorIndexer
 from ..stores import durable_ack, idem_v2
 from ..stores.idem_v2 import KV_STATES, LIFECYCLE_KEYS, Uncertain
@@ -69,6 +70,11 @@ class MemoryIngestionService:
         self._chunker = chunker
         self._kv_store = kv_store
         self._own_lock = threading.RLock()
+        if not isinstance(embedder, DocumentEmbedder) and hasattr(indexer, "check_query"):
+            # 1C r2 (Keel F3): the caller brought its own embedder (a fixture or an offline tool), so the pinned
+            # model's provenance ledger cannot vouch for query vectors. This explicit, per-indexer verifier does
+            # instead; without it a process with no pinned model loaded refuses every query.
+            indexer.query_verifier = self._verify_injected_query
         try:
             with self._mutation_lock():
                 self._load_persisted_graph()
@@ -113,6 +119,34 @@ class MemoryIngestionService:
         elif result.get("status") == "stored":
             self._run_lifecycle_maintenance()
         return result
+
+    def _verify_injected_query(self, vector, collection) -> None:
+        """A query vector must look like this service's embedder's vectors, against a collection that is not
+        recorded for another model. Refusals are the 1A contract errors."""
+        values = [float(x) for x in (vector.tolist() if hasattr(vector, "tolist") else vector)]
+        problem = idem_v2.vector_problem(values)
+        if problem:
+            raise EmbeddingDimensionError(f"query vector refused: {problem}")
+        declared = getattr(self._embedder, "spec", None)
+        declared = declared if isinstance(declared, dict) else {}
+        manifest = None
+        store = idem_v2.IdemStore.for_indexer(self._indexer, self._kv_store)
+        if store is not None:
+            try:
+                manifest = store.manifest()
+            except Uncertain:
+                manifest = None
+        width = declared.get("dimension") or (manifest or {}).get("spec", {}).get("dimension")
+        if not width:
+            sample = collection.get(limit=1, include=["embeddings"]).get("embeddings")
+            width = len(sample[0]) if sample is not None and len(sample) else None
+        if width and len(values) != width:
+            raise EmbeddingDimensionError(f"query vector has {len(values)} components; the store's vectors {width}")
+        want = declared.get("model_id") or "undeclared"
+        recorded = (collection.metadata or {}).get("embedding_model")
+        if recorded is not None and recorded != want:
+            raise CollectionModelMismatchError(f"collection '{collection.name}' is recorded for {recorded}; "
+                                               f"this service's embedder is {want}")
 
     def _idem_checkpoint(self, step: str, chunk_id: Optional[str] = None) -> None:
         """Post-durability boundary hook (CONTRACT crash hook), called inside the mutation lock. No-op here."""

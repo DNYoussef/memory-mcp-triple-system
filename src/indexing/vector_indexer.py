@@ -325,12 +325,16 @@ class VectorIndexer:
         pipe = embedding_pipeline.check_vectors(embeddings, DOCUMENT)
         self._check_record(pipe, write=True)
 
+    # 1C r2: an explicit, per-indexer replacement for the pinned-model query checks, installed only by a caller
+    # that injected its own embedder (MemoryIngestionService with a non-pinned embedder: fixtures, offline tools).
+    # verifier(query_embedding, collection) raises EmbeddingContractError to refuse. None: the 1A checks below.
+    query_verifier = None
+
     def check_query(self, query_embedding) -> None:
         """1A: refuse a query vector not produced here by the pinned model, or a mismatched collection.
-
-        1C: a process that never loaded the pinned model (an offline tool, the oracle-v2 fixture harness) has
-        no provenance ledger to check against; its read-only queries are not refused. Every write still is."""
-        if embedding_pipeline.loaded_embedder() is None:
+        With no pinned model loaded that is a refusal too, unless a trusted query_verifier was installed."""
+        if self.query_verifier is not None:
+            self.query_verifier(query_embedding, self.collection)
             return
         pipe = embedding_pipeline.check_vectors([query_embedding], QUERY)
         self._check_record(pipe, write=False)
