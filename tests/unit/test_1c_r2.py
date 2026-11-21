@@ -117,6 +117,18 @@ def test_three_similar_notes_keep_all_content_and_one_lineage(make, env):
         assert repeat(make, text, who=f"unit:{i}") == ("consolidated", [survivor])
 
 
+def test_every_consolidated_record_names_the_current_survivor(make, env):
+    # four similar notes: pass 1 merges two disjoint pairs, pass 2 merges the survivors, so one pair's merged-away
+    # original would keep naming a survivor that was itself merged away
+    svc = make()
+    ids = [store(svc, f"Note {i} keeps an observation.", who=f"unit:{i}") for i in range(4)]
+    assert consolidate_all(svc._lifecycle_manager) == 3
+    (survivor,) = svc._indexer.collection.get()["ids"]
+    for cid in ids:
+        if cid != survivor:
+            assert json.loads(svc._kv_store.get(f"consolidated:{cid}"))["survivor"] == survivor
+
+
 # ---------------------------------------------------------------- F4: lifecycle of a survivor
 def test_survivor_demote_archive_rehydrate_compose_lineage(make, env):
     svc = make()
