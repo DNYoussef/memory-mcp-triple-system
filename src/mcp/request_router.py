@@ -1186,11 +1186,9 @@ def handle_call_tool(
         if result.get("isError"):
             trace.error = trace.output or "tool error"
             trace.error_type = "system_error"
-        data_dir = os.getenv(
-            "MEMORY_MCP_DATA_DIR",
-            tool.config.get("storage", {}).get("data_dir", "/data"),
-        )
-        trace.log(db_path=f"{data_dir}/query_traces.db")
+        from ..stores.durable_ack import resolve_data_root
+
+        trace.log(db_path=str(resolve_data_root(tool.config.get("storage")) / "query_traces.db"))
     except Exception as exc:
         logger.warning(f"query-trace log failed: {exc}")
     return result

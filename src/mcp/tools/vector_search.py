@@ -77,12 +77,9 @@ class VectorSearchTool:
         """Lazy load vector indexer."""
         if self._indexer is None:
             vector_config = self.config["storage"]["vector_db"]
-            # Single resolver so stdio and HTTP open the same store. Env
-            # (CHROMA_PERSIST_DIR / MEMORY_MCP_DATA_DIR) wins over the config
-            # default, matching service_wiring._get_data_dir precedence.
-            persist_directory = resolve_persist_dir(
-                default=vector_config.get("persist_directory") or "/data/chroma"
-            )
+            # Single resolver so stdio and HTTP open the same store, under the
+            # same root as graph, KV and events (service_wiring._get_data_dir).
+            persist_directory = resolve_persist_dir(storage=self.config["storage"])
             self._indexer = VectorIndexer.get_instance(
                 persist_directory=persist_directory,
                 collection_name=vector_config.get("collection_name", "memory_chunks"),

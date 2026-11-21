@@ -255,17 +255,48 @@ def record_path(data_dir) -> Path:
     return Path(data_dir) / RECORD_FILE
 
 
-def resolve_data_root(default: str = "/data") -> Path:
-    """THE data directory (1C, CONTRACT data-dir rule): Chroma (<root>/chroma), graph, KV, events, the v2 receipts
-    and this outcome record all live under it. MEMORY_MCP_DATA_DIR names it; a legacy CHROMA_PERSIST_DIR alone
-    names <root>/chroma. When both are set they must agree: ValueError, before anything is written."""
+def _storage_pair(root: Optional[str], chroma: Optional[str], names: Tuple[str, str]) -> Tuple[str, str]:
+    if root and chroma and Path(chroma).resolve() != (Path(root) / "chroma").resolve():
+        raise ValueError(f"{names[1]}={chroma} is not {names[0]}/chroma ({names[0]}={root}); set one data directory")
+    if root:
+        return root, chroma or os.path.join(root, "chroma")
+    return os.path.dirname(str(chroma).rstrip("/\\")), str(chroma)
+
+
+def resolve_storage(storage: Optional[Dict[str, Any]] = None,
+                    default: Tuple[str, str] = ("/data", "/data/chroma")) -> Tuple[str, str]:
+    """(data root, Chroma folder): THE locations (1C, CONTRACT data-dir rule). Graph, KV, events, the v2 receipts
+    and this outcome record live in the root; the root is always the Chroma folder's parent.
+
+    The environment decides when it names anything: MEMORY_MCP_DATA_DIR names the root, a legacy
+    CHROMA_PERSIST_DIR alone names the Chroma folder. Otherwise the config pair decides (storage.data_dir,
+    storage.vector_db.persist_directory), else the Railway default. Within each layer both values must agree:
+    ValueError, before any store is constructed. (The environment overriding the config is the documented
+    precedence, config/memory-mcp.yaml; it is not treated as a conflict.)"""
     data, chroma = os.getenv("MEMORY_MCP_DATA_DIR"), os.getenv("CHROMA_PERSIST_DIR")
-    if data and chroma and Path(chroma).resolve() != (Path(data) / "chroma").resolve():
-        raise ValueError(f"CHROMA_PERSIST_DIR={chroma} is not MEMORY_MCP_DATA_DIR/chroma "
-                         f"(MEMORY_MCP_DATA_DIR={data}); set one data directory")
-    if data:
-        return Path(data)
-    return Path(chroma).parent if chroma else Path(default)
+    if data or chroma:
+        return _storage_pair(data, chroma, ("MEMORY_MCP_DATA_DIR", "CHROMA_PERSIST_DIR"))
+    storage = storage if isinstance(storage, dict) else {}
+    vector = storage.get("vector_db") if isinstance(storage.get("vector_db"), dict) else {}
+    root, chroma = storage.get("data_dir"), vector.get("persist_directory")
+    if root or chroma:
+        return _storage_pair(root, chroma, ("storage.data_dir", "storage.vector_db.persist_directory"))
+    return default
+
+
+def resolve_data_root(storage: Optional[Dict[str, Any]] = None) -> Path:
+    """THE data directory: resolve_storage(storage)[0]."""
+    return Path(resolve_storage(storage)[0])
+
+
+def check_vector_path(persist_directory: str) -> None:
+    """An explicitly given Chroma folder must be the one the environment names (when it names one)."""
+    if not (os.getenv("MEMORY_MCP_DATA_DIR") or os.getenv("CHROMA_PERSIST_DIR")):
+        return
+    chroma = resolve_storage()[1]
+    if Path(persist_directory).resolve() != Path(chroma).resolve():
+        raise ValueError(f"vector store {persist_directory} is not the configured {chroma} "
+                         f"(MEMORY_MCP_DATA_DIR / CHROMA_PERSIST_DIR); set one data directory")
 
 
 def data_root(indexer) -> Optional[Path]:
@@ -274,12 +305,8 @@ def data_root(indexer) -> Optional[Path]:
     persist = _real_path(getattr(indexer, "persist_directory", None))
     if persist is None:
         return None
-    root = persist.parent
-    data, chroma = os.getenv("MEMORY_MCP_DATA_DIR"), os.getenv("CHROMA_PERSIST_DIR")
-    if (data and Path(data).resolve() != root.resolve()) or (chroma and Path(chroma).resolve() != persist.resolve()):
-        raise ValueError(f"the vector store at {persist} is outside the configured data directory "
-                         f"(MEMORY_MCP_DATA_DIR={data}, CHROMA_PERSIST_DIR={chroma})")
-    return root
+    check_vector_path(str(persist))
+    return persist.parent
 
 
 def _data_dir(indexer) -> Optional[Path]:

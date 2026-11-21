@@ -173,7 +173,11 @@ def test_data_root_conflict_is_refused_before_writing(tmp_path, monkeypatch):
     with pytest.raises(ValueError):
         durable_ack.resolve_data_root()
     monkeypatch.delenv("CHROMA_PERSIST_DIR")
+    with pytest.raises(ValueError):  # round 2 (Keel F2): an explicit vector path outside the root, at once
+        VectorIndexer(str(tmp_path / "b" / "chroma"))
+    monkeypatch.delenv("MEMORY_MCP_DATA_DIR")
     index = VectorIndexer(str(tmp_path / "b" / "chroma"))
+    monkeypatch.setenv("MEMORY_MCP_DATA_DIR", str(tmp_path / "a"))  # the environment changes under a live indexer
     with pytest.raises(ValueError):
         durable_ack.data_root(index)
     svc = MemoryIngestionService(Embedder(), index, None, None, None, None, None, None, None)

@@ -31,10 +31,19 @@ class TestResolvePersistDir(unittest.TestCase):
             else:
                 os.environ[k] = v
 
-    def test_explicit_arg_wins(self):
-        os.environ["CHROMA_PERSIST_DIR"] = "/from/env"
-        os.environ["MEMORY_MCP_DATA_DIR"] = "/from/data"
+    def test_explicit_arg_returned_verbatim(self):
         self.assertEqual(resolve_persist_dir("/explicit"), "/explicit")
+        os.environ["MEMORY_MCP_DATA_DIR"] = "/from/data"
+        self.assertEqual(resolve_persist_dir("/from/data/chroma"), "/from/data/chroma")
+
+    def test_explicit_arg_outside_the_configured_root_is_refused(self):
+        # 1C round 2 (Keel F2): this test used to assert that an explicit path won over conflicting variables.
+        os.environ["MEMORY_MCP_DATA_DIR"] = "/from/data"
+        with self.assertRaises(ValueError):
+            resolve_persist_dir("/explicit")
+        os.environ["CHROMA_PERSIST_DIR"] = "/from/env"
+        with self.assertRaises(ValueError):
+            resolve_persist_dir("/from/data/chroma")
 
     def test_disagreeing_chroma_and_data_dir_are_refused(self):
         # 1C (oracle-v2 CONTRACT data-dir rule): Chroma, receipts and the K5 record come from ONE data root.

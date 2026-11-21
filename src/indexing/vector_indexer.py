@@ -34,29 +34,23 @@ from tenacity import (
 
 def resolve_persist_dir(
     persist_directory: Optional[str] = None,
-    default: str = "/data/chroma",
+    default: Optional[str] = None,
+    storage: Optional[Dict[str, Any]] = None,
 ) -> str:
-    """Resolve the ChromaDB persist directory with one consistent precedence.
+    """Resolve the ChromaDB persist directory: the Chroma folder of the ONE data root (durable_ack.resolve_storage).
 
-    explicit arg > CHROMA_PERSIST_DIR > MEMORY_MCP_DATA_DIR/chroma > default
+    environment (MEMORY_MCP_DATA_DIR/chroma or CHROMA_PERSIST_DIR) > config storage pair > default > /data/chroma
 
-    Closes the silent wrong-store footgun: callers that pass no directory used
-    to land on the hardcoded /data/chroma even when MEMORY_MCP_DATA_DIR pointed
-    elsewhere. The /data/chroma fallback (Railway volume) is preserved when
-    nothing is set. 1C: both variables set and naming different data directories
-    is refused (durable_ack.resolve_data_root), so Chroma, receipts and the
-    outcome record can never land under two roots.
+    The /data/chroma fallback (Railway volume) is preserved when nothing is set. 1C: inconsistent inputs are
+    refused (ValueError), and an explicit persist_directory must be the folder the environment names, so Chroma,
+    graph, KV, events, receipts and the outcome record can never land under two roots.
     """
     if persist_directory:
+        durable_ack.check_vector_path(persist_directory)
         return persist_directory
-    durable_ack.resolve_data_root()  # raises ValueError on a conflict
-    env_chroma = os.getenv("CHROMA_PERSIST_DIR")
-    if env_chroma:
-        return env_chroma
-    data_dir = os.getenv("MEMORY_MCP_DATA_DIR")
-    if data_dir:
-        return os.path.join(data_dir, "chroma")
-    return default
+    if storage is None and default:
+        storage = {"vector_db": {"persist_directory": default}}
+    return durable_ack.resolve_storage(storage)[1]
 
 
 # ChromaDB is optional -- vector tier degrades gracefully when unavailable

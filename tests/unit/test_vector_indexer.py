@@ -27,6 +27,9 @@ def _trust_test_vectors(monkeypatch):
     """These tests cover indexing mechanics, not provenance: the 1A provenance and collection-record
     refusals are exercised end to end by laneC/work/p1a/gate_1a.py (check c)."""
     monkeypatch.setattr(embedding_pipeline, "check_vectors", lambda vectors, prompt: _FakePinned(len(vectors[0])))
+    # 1C r2: an explicit store path must be the configured one; these temp stores are the only configuration
+    monkeypatch.delenv("MEMORY_MCP_DATA_DIR", raising=False)
+    monkeypatch.delenv("CHROMA_PERSIST_DIR", raising=False)
 
 
 class TestVectorIndexer:
