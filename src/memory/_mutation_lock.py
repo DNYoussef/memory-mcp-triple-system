@@ -23,6 +23,11 @@ def guarded_mutation(method):
     @functools.wraps(method)
     def wrapper(self, *args, **kwargs):
         with self._mutation_lock:
+            # 1C r2 (Keel F6): unfinished lifecycle work in the redo journal is finished first, or the call is
+            # refused (the settle raises); no mutation runs around it.
+            settle = getattr(self, "_settle_journal", None)
+            if settle is not None:
+                settle()
             return method(self, *args, **kwargs)
 
     return wrapper

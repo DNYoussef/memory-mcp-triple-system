@@ -93,16 +93,25 @@ class MemoryLifecycleManager(StageTransitionsMixin, ConsolidationMixin):
             self._idem = idem_v2.IdemStore.for_indexer(vector_indexer, kv_store)
         except ValueError as e:
             logger.error(f"1C receipts disabled for lifecycle: {e}")
-        if self._idem is not None:
-            try:
-                with self._mutation_lock:
-                    self._idem.bind()
-                    if self._idem.recover(self._idem_checkpoint_now):
-                        logger.warning("Finished a lifecycle transaction an earlier process left in its journal")
-            except Exception as e:  # the journal stays; the next v2 transition retries it first
-                logger.error(f"Lifecycle journal recovery failed: {e}")
+        try:
+            with self._mutation_lock:
+                self._settle_journal()
+        except Exception as e:
+            # The server still starts, but nothing runs around the unfinished work: every lifecycle mutation
+            # (guarded_mutation) and every memory_store retries this recovery first and is refused while it fails.
+            logger.error(f"Lifecycle journal recovery failed; lifecycle and store operations are refused "
+                         f"until it succeeds: {e}")
 
         logger.info("MemoryLifecycleManager initialized")
+
+    def _settle_journal(self) -> None:
+        """Finish a v2 lifecycle transaction an earlier call or process left in the redo journal. Raises when it
+        cannot be finished (unreadable, or written for another generation): the caller must not proceed."""
+        if self._idem is None:
+            return
+        self._idem.bind()
+        if self._idem.recover(self._idem_checkpoint_now):
+            logger.warning("Finished a lifecycle transaction an earlier process left in its journal")
 
     def _idem_lifecycle_checkpoint(self, step: str) -> None:
         """Post-durability boundary hook of a v2 lifecycle transaction (CONTRACT), under the mutation lock. No-op."""

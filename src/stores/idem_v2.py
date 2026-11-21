@@ -487,17 +487,28 @@ class IdemStore:
 
         tx: {operation, rows: {id: {text, metadata, embedding} | None}, kv: {key: value | None},
              markers: {original id: marker}, notes: [note keys whose sidecars change]}.
-        The journal is written first; re-applying it is idempotent, so a restart finishes it (recover)."""
+        The journal is written first; re-applying it is idempotent, so a restart finishes it (recover). It is
+        bound to the generation and collection it was written for, and is replayed only into those."""
         self.recover(checkpoint)
+        m = self.manifest()
+        tx = dict(tx, generation=m["generation"] if m else None, collection=self.indexer.collection.name)
         write_atomic(self.journal_path, canonical(tx).encode("ascii"))
         checkpoint(tx["operation"] + ":journal")
         self._apply(tx, checkpoint)
 
     def recover(self, checkpoint: Callable[[str], None]) -> bool:
-        """Finish a transaction a killed process left in the journal. True when one was finished."""
+        """Finish a transaction a killed process left in the journal. True when one was finished. Raises
+        Uncertain (the journal stays) when it cannot be read or belongs to another generation or collection:
+        callers must then refuse to operate, never continue around it."""
         if not self.journal_path.exists():
             return False
         tx, _ = self._read_json(self.journal_path, "lifecycle journal")
+        m = self.manifest()
+        active = m["generation"] if m else None
+        if (not isinstance(tx, dict) or tx.get("generation") != active
+                or tx.get("collection") != self.indexer.collection.name):
+            raise Uncertain(f"lifecycle journal of generation {tx.get('generation') if isinstance(tx, dict) else None} "
+                            f"cannot be replayed into the active generation {active}; it is kept, nothing is done")
         self._apply(tx, checkpoint)
         return True
 
@@ -544,6 +555,8 @@ class IdemStore:
         old = self.bind()
         if old is None:
             raise Uncertain("no published generation to migrate from")
+        if self.journal_path.exists():  # its vectors belong to the old generation (callers settle it first)
+            raise Uncertain("a lifecycle transaction is pending in the journal; settle it before migrating")
         rows, name = self.all_rows(), collection_for(generation)
         texts, ids = [rows[i]["text"] for i in sorted(rows)], sorted(rows)
         vectors: Dict[str, List[float]] = {}

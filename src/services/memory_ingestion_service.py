@@ -162,7 +162,16 @@ class MemoryIngestionService:
                 self._lifecycle_manager.embedding_pipeline = new
 
         with self._mutation_lock():
-            return self._store().migrate(generation, embedder, lambda step: self._idem_checkpoint(step), adopt)
+            store = self._store()
+            store.bind()
+            self._settle_journal(store)  # pending lifecycle work finishes in ITS generation, before the switch
+            return store.migrate(generation, embedder, lambda step: self._idem_checkpoint(step), adopt)
+
+    def _settle_journal(self, store) -> bool:
+        """Finish lifecycle work an earlier call or process left in the redo journal, through the lifecycle
+        manager's checkpoint hook. Raises Uncertain when it cannot be finished: the caller then refuses."""
+        hook = getattr(self._lifecycle_manager, "_idem_checkpoint_now", None)
+        return store.recover(hook if callable(hook) else (lambda step: None))
 
     # ------------------------------------------------------------------
     # The idempotent write
@@ -179,6 +188,8 @@ class MemoryIngestionService:
         try:
             store = self._store()
             manifest = store.bind()
+            if self._settle_journal(store):  # F6: never verify or write around unfinished lifecycle work
+                manifest = store.manifest()
             ident = idem_v2.identity(text, caller)
             key = idem_v2.note_key(ident)
             plan, plan_bytes = store.plan(key, ident)
