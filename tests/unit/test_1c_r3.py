@@ -175,10 +175,22 @@ def test_injected_verifier_compares_the_revision(make, env):
 
 def test_injected_verifier_refuses_an_unrecorded_collection_with_vectors(make, env):
     svc = make()
+    store(svc, NOTES[0])  # a published generation records its collection
+    svc._indexer.use_collection("stray", metadata={"hnsw:space": "cosine"})
     svc._indexer.collection.add(ids=["legacy-1"], documents=["Legacy."], embeddings=[[0.5] * WIDTH],
                                 metadatas=[{"stage": "active"}])
     with pytest.raises(ep.CollectionModelMismatchError):
         svc._indexer.search_similar([0.5] * WIDTH, top_k=1)
+
+
+def test_before_any_v2_write_the_stored_width_is_checked(make, env):
+    # frozen gate F queries rows added without the store: no manifest, no record; the width is still checked
+    svc = make(type("NoSpec", (), {"encode": lambda self, texts: []})())  # declares no spec, like the oracle's
+    svc._indexer.collection.add(ids=["legacy-1"], documents=["Legacy."], embeddings=[[0.5] * WIDTH],
+                                metadatas=[{"stage": "active"}])
+    assert svc._indexer.search_similar([0.5] * WIDTH, top_k=1)
+    with pytest.raises(ep.EmbeddingDimensionError):
+        svc._indexer.search_similar([0.5] * (WIDTH + 1), top_k=1)
 
 
 def test_unit_declaration_is_enforced_on_queries(make, env):
@@ -240,3 +252,49 @@ def test_reply_keeps_its_entity_counts(make, env):
     again = make().ingest(NOTES[0], dict(META))
     assert first["status"] == "stored" and again["status"] == "already_stored"
     assert first["entities"] == want and again["entities"] == want
+
+
+# ---------------------------------------------------------------- F3: the opt-in never reaches production wiring
+def ingestion_embedders(src_root):
+    """(file, line, is_document_embedder) for every MemoryIngestionService(...) call under src_root."""
+    import ast
+
+    found = []
+    for path in sorted(Path(src_root).rglob("*.py")):
+        for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+            func = getattr(node, "func", None)
+            name = getattr(func, "id", None) or getattr(func, "attr", None)
+            if not isinstance(node, ast.Call) or name != "MemoryIngestionService":
+                continue
+            given = next((k.value for k in node.keywords if k.arg == "embedder"), node.args[0] if node.args else None)
+            ok = isinstance(given, ast.Call) and getattr(given.func, "id", getattr(given.func, "attr", None)) == "DocumentEmbedder"
+            found.append((path.name, node.lineno, ok))
+    return found
+
+
+def test_production_wiring_always_supplies_the_document_embedder(tmp_path):
+    src = Path(__file__).resolve().parents[2] / "src"
+    found = ingestion_embedders(src)
+    assert {f for f, _, _ in found} >= {"http_server.py", "request_router.py"}  # both transports
+    assert all(ok for _, _, ok in found), found
+    # positive control: a wiring that injects the raw pipeline is caught
+    planted = tmp_path / "http_server.py"
+    text = (src / "mcp" / "http_server.py").read_text(encoding="utf-8")
+    assert text.count("embedder=DocumentEmbedder(get_embedder)") == 1
+    planted.write_text(text.replace("embedder=DocumentEmbedder(get_embedder)", "embedder=get_embedder()"), encoding="utf-8")
+    assert [ok for _, _, ok in ingestion_embedders(tmp_path)] == [False]
+
+
+# ---------------------------------------------------------------- stdio reply names the project it recorded
+def test_stdio_reply_names_the_recorded_project(make, env, monkeypatch):
+    from types import SimpleNamespace
+
+    from src.mcp import request_router
+
+    monkeypatch.delenv("MEMORY_MCP_PROJECT", raising=False)
+    tool = SimpleNamespace(config={"tagging": {"strict": False, "auto_fill": True}}, _ingestion_service=make())
+    meta = {k: v for k, v in META.items() if k != "project"}
+    reply = request_router.handle_memory_store({"text": NOTES[0], "metadata": meta}, tool)
+    assert reply["isError"] is False, reply
+    text = reply["content"][0]["text"]
+    assert "PROJECT=untagged" in text and "memory-mcp-triple-system" not in text
