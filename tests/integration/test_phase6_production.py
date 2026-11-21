@@ -17,6 +17,8 @@ import pytest
 # Add src to path
 sys.path.insert(0, str(Path(__file__).parent.parent.parent))
 
+from src.indexing.embedding_pipeline import PIN_MODEL, PIN_REVISION  # noqa: E402
+
 
 class TestC32ObsidianClient:
     """Test C3.2: ObsidianClient is importable and configured."""
@@ -32,7 +34,7 @@ class TestC32ObsidianClient:
         from src.mcp.stdio_server import NexusSearchTool
 
         config = {
-            "embeddings": {"model": "all-MiniLM-L6-v2"},
+            "embeddings": {"model": PIN_MODEL, "revision": PIN_REVISION},
             "storage": {
                 "vector_db": {
                     "persist_directory": str(tmp_path / "chroma"),
@@ -54,7 +56,7 @@ class TestC33EventLogging:
         from src.mcp.stdio_server import NexusSearchTool
 
         config = {
-            "embeddings": {"model": "all-MiniLM-L6-v2"},
+            "embeddings": {"model": PIN_MODEL, "revision": PIN_REVISION},
             "storage": {
                 "vector_db": {
                     "persist_directory": str(tmp_path / "chroma"),
@@ -73,7 +75,7 @@ class TestC33EventLogging:
         from src.mcp.stdio_server import NexusSearchTool
 
         config = {
-            "embeddings": {"model": "all-MiniLM-L6-v2"},
+            "embeddings": {"model": PIN_MODEL, "revision": PIN_REVISION},
             "storage": {
                 "vector_db": {
                     "persist_directory": str(tmp_path / "chroma"),
@@ -95,7 +97,7 @@ class TestC34KVStore:
         from src.mcp.stdio_server import NexusSearchTool
 
         config = {
-            "embeddings": {"model": "all-MiniLM-L6-v2"},
+            "embeddings": {"model": PIN_MODEL, "revision": PIN_REVISION},
             "storage": {
                 "vector_db": {
                     "persist_directory": str(tmp_path / "chroma"),
@@ -118,7 +120,7 @@ class TestC35LifecycleManager:
         from src.mcp.stdio_server import NexusSearchTool
 
         config = {
-            "embeddings": {"model": "all-MiniLM-L6-v2"},
+            "embeddings": {"model": PIN_MODEL, "revision": PIN_REVISION},
             "storage": {
                 "vector_db": {
                     "persist_directory": str(tmp_path / "chroma"),
@@ -141,7 +143,7 @@ class TestC36QueryTracing:
         from src.mcp.stdio_server import NexusSearchTool
 
         config = {
-            "embeddings": {"model": "all-MiniLM-L6-v2"},
+            "embeddings": {"model": PIN_MODEL, "revision": PIN_REVISION},
             "storage": {
                 "vector_db": {
                     "persist_directory": str(tmp_path / "chroma"),

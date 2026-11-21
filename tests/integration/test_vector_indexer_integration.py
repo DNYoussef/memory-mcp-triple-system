@@ -8,7 +8,18 @@ NASA Rule 10 Compliant: All functions ≤60 LOC
 import pytest
 import tempfile
 import shutil
+from src.indexing.embedding_pipeline import DOCUMENT, QUERY, get_embedder
 from src.indexing.vector_indexer import VectorIndexer
+
+
+@pytest.fixture(scope="module")
+def embedder():
+    """The process's shared pinned embedder (1A: the store refuses vectors it did not produce)."""
+    return get_embedder()
+
+
+def query(embedder, text):
+    return embedder.encode_single(text, prompt_name=QUERY).tolist()
 
 
 class TestVectorIndexerIntegration:
@@ -31,7 +42,6 @@ class TestVectorIndexerIntegration:
         indexer = VectorIndexer(
             persist_directory=temp_dir, collection_name="test_integration"
         )
-        indexer.create_collection(vector_size=384)
         yield indexer
         # Cleanup
         try:
@@ -80,26 +90,20 @@ class TestVectorIndexerIntegration:
         ]
 
     @pytest.fixture
-    def sample_embeddings(self):
-        """Create sample embeddings (384-dimensional)."""
-        # Create varied embeddings for different content
-        return [
-            [0.1] * 384,  # Python intro
-            [0.2] * 384,  # Python advanced
-            [0.3] * 384,  # JavaScript
-            [0.4] * 384,  # Database
-            [0.15] * 384,  # More Python
-        ]
+    def sample_embeddings(self, embedder, sample_chunks):
+        """Document vectors of the sample texts from the pinned model (its own width)."""
+        texts = [c["text"] for c in sample_chunks]
+        return embedder.encode(texts, prompt_name=DOCUMENT).tolist()
 
     def test_metadata_filtering_exact_match(
-        self, indexer, sample_chunks, sample_embeddings
+        self, indexer, sample_chunks, sample_embeddings, embedder
     ):
         """Test filtering by exact metadata value."""
         # Index sample chunks
         indexer.index_chunks(sample_chunks, sample_embeddings)
 
         # Search with exact file_path filter
-        query_emb = [0.12] * 384  # Similar to Python content
+        query_emb = query(embedder, "introduction to Python programming")
         results = indexer.search_similar(
             query_embedding=query_emb,
             top_k=5,
@@ -112,14 +116,14 @@ class TestVectorIndexerIntegration:
             assert result["metadata"]["file_path"] == "/docs/python/intro.md"
 
     def test_metadata_filtering_comparison(
-        self, indexer, sample_chunks, sample_embeddings
+        self, indexer, sample_chunks, sample_embeddings, embedder
     ):
         """Test filtering with comparison operators ($gte, $lt)."""
         # Index sample chunks
         indexer.index_chunks(sample_chunks, sample_embeddings)
 
         # Search for level >= 2
-        query_emb = [0.2] * 384
+        query_emb = query(embedder, "programming languages and databases")
         results = indexer.search_similar(
             query_embedding=query_emb, top_k=5, where={"level": {"$gte": 2}}
         )
@@ -130,14 +134,14 @@ class TestVectorIndexerIntegration:
             assert result["metadata"]["level"] >= 2
 
     def test_metadata_filtering_logical_and(
-        self, indexer, sample_chunks, sample_embeddings
+        self, indexer, sample_chunks, sample_embeddings, embedder
     ):
         """Test combining multiple conditions with $and."""
         # Index sample chunks
         indexer.index_chunks(sample_chunks, sample_embeddings)
 
         # Search for Python AND level 1
-        query_emb = [0.1] * 384
+        query_emb = query(embedder, "Python programming")
         results = indexer.search_similar(
             query_embedding=query_emb,
             top_k=5,
@@ -151,14 +155,14 @@ class TestVectorIndexerIntegration:
             assert result["metadata"]["level"] == 1
 
     def test_metadata_filtering_logical_or(
-        self, indexer, sample_chunks, sample_embeddings
+        self, indexer, sample_chunks, sample_embeddings, embedder
     ):
         """Test combining conditions with $or."""
         # Index sample chunks
         indexer.index_chunks(sample_chunks, sample_embeddings)
 
         # Search for language = Python OR JavaScript
-        query_emb = [0.2] * 384
+        query_emb = query(embedder, "programming languages and databases")
         results = indexer.search_similar(
             query_embedding=query_emb,
             top_k=5,
@@ -171,14 +175,14 @@ class TestVectorIndexerIntegration:
             assert result["metadata"]["language"] in ["Python", "JavaScript"]
 
     def test_metadata_filtering_with_search(
-        self, indexer, sample_chunks, sample_embeddings
+        self, indexer, sample_chunks, sample_embeddings, embedder
     ):
         """Test combining metadata filter with vector similarity search."""
         # Index sample chunks
         indexer.index_chunks(sample_chunks, sample_embeddings)
 
         # Search for Python content with similarity to advanced topics
-        query_emb = [0.2] * 384  # Close to advanced Python embedding
+        query_emb = query(embedder, "advanced Python concepts")
         results_filtered = indexer.search_similar(
             query_embedding=query_emb, top_k=3, where={"language": "Python"}
         )

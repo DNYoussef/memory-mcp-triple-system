@@ -15,6 +15,8 @@ from pathlib import Path
 # Add src to path
 sys.path.insert(0, str(Path(__file__).parent.parent.parent))
 
+from src.indexing.embedding_pipeline import PIN_MODEL, PIN_REVISION  # noqa: E402
+
 # These tests validate a developer's LOCAL Claude Code hooks install, which is
 # not present on CI or a fresh checkout. Skip when the directory is absent.
 _HOOKS_DIR = Path.home() / ".claude" / "hooks" / "12fa"
@@ -244,7 +246,7 @@ class TestNexusSearchToolInstantiation:
     def mock_config(self):
         """Create mock configuration."""
         return {
-            "embeddings": {"model": "all-MiniLM-L6-v2", "dimension": 384},
+            "embeddings": {"model": PIN_MODEL, "revision": PIN_REVISION},
             "storage": {
                 "vector_db": {
                     "persist_directory": "./test_chroma_data",
