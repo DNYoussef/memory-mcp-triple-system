@@ -936,7 +936,7 @@ async def obsidian_sync(request: ObsidianSyncRequest) -> Dict[str, Any]:
                 status_code=400, detail=f"Vault not found: {request.vault_path}"
             )
 
-        client = ObsidianMCPClient(vault_path=request.vault_path)
+        client = ObsidianMCPClient(vault_path=request.vault_path, embedder=get_embedder())
         result = client.sync_vault()
 
         return {

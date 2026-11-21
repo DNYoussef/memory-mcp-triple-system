@@ -66,16 +66,21 @@ class SemanticChunker:
 
     @property
     def embedding_pipeline(self) -> Optional[Any]:
-        """The process's shared embedder, for semantic similarity (never a second model)."""
+        """The process's shared embedder, for semantic similarity (never a second model), built from the worker
+        config. A load error is logged and raised: chunking never falls back to paragraphs silently.
+        """
         if self._embedding_pipeline is None and self._use_semantic:
-            try:
-                from ..indexing.embedding_pipeline import get_embedder
+            from ..indexing.embedding_pipeline import get_embedder
+            from ..mcp.service_wiring import load_config
 
-                self._embedding_pipeline = get_embedder()
-                logger.info("Shared embedder attached for semantic chunking")
+            try:
+                self._embedding_pipeline = get_embedder(load_config())
             except Exception as e:
-                logger.warning(f"Could not load EmbeddingPipeline: {e}")
-                self._use_semantic = False
+                logger.error(
+                    f"Semantic chunking needs the shared embedder, which failed to load: {e}"
+                )
+                raise
+            logger.info("Shared embedder attached for semantic chunking")
         return self._embedding_pipeline
 
     def chunk_text(self, content: str, file_path: str) -> List[Dict[str, Any]]:
@@ -195,8 +200,8 @@ class SemanticChunker:
             return similarities
 
         except Exception as e:
-            logger.warning(f"Similarity computation failed: {e}")
-            return [1.0] * (len(sentences) - 1)
+            logger.error(f"Similarity computation failed: {e}")
+            raise  # 1A: no silent single-chunk fallback; the caller sees the embedder's error
 
     def _find_semantic_boundaries(self, similarities: List[float]) -> List[int]:
         """Find boundary positions where similarity drops below threshold."""

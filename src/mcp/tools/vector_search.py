@@ -62,6 +62,7 @@ class VectorSearchTool:
                 min_chunk_size=chunking_config.get("min_chunk_size", 128),
                 max_chunk_size=chunking_config.get("max_chunk_size", 512),
                 overlap=chunking_config.get("overlap", 50),
+                embedding_pipeline=self.embedder,
             )
         return self._chunker
 

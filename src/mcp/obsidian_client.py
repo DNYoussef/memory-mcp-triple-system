@@ -31,7 +31,7 @@ def _get_chunker():
     if _CHUNKER is None:
         from ..chunking.semantic_chunker import SemanticChunker
 
-        _CHUNKER = SemanticChunker()
+        _CHUNKER = SemanticChunker(embedding_pipeline=_get_embedder())
     return _CHUNKER
 
 
@@ -39,8 +39,9 @@ def _get_embedder():
     global _EMBEDDER
     if _EMBEDDER is None:
         from ..indexing.embedding_pipeline import get_embedder
+        from .service_wiring import load_config
 
-        _EMBEDDER = get_embedder()
+        _EMBEDDER = get_embedder(load_config())
     return _EMBEDDER
 
 
@@ -101,7 +102,7 @@ class ObsidianMCPClient:
         if self._chunker is None:
             from ..chunking.semantic_chunker import SemanticChunker
 
-            self._chunker = SemanticChunker()
+            self._chunker = SemanticChunker(embedding_pipeline=self.embedder)
         return self._chunker
 
     @property
