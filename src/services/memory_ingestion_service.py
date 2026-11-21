@@ -70,11 +70,13 @@ class MemoryIngestionService:
         self._chunker = chunker
         self._kv_store = kv_store
         self._own_lock = threading.RLock()
-        if not isinstance(embedder, DocumentEmbedder) and hasattr(indexer, "check_query"):
-            # 1C r2 (Keel F3): the caller brought its own embedder (a fixture or an offline tool), so the pinned
-            # model's provenance ledger cannot vouch for query vectors. This explicit, per-indexer verifier does
-            # instead; without it a process with no pinned model loaded refuses every query.
-            indexer.query_verifier = self._verify_injected_query
+        if hasattr(indexer, "check_query"):
+            # 1C r2/r3 (Keel F3): with the pinned model (DocumentEmbedder) the 1A provenance checks apply, and a
+            # verifier an earlier service left on a reused indexer is cleared. A caller that injected its own
+            # embedder (a fixture or an offline tool) gets this per-indexer verifier instead: it binds a query to
+            # the active generation's full spec and the collection's model record, but it cannot prove where the
+            # vector came from (no ledger exists for an injected embedder). Without either, queries are refused.
+            indexer.query_verifier = None if isinstance(embedder, DocumentEmbedder) else self._verify_injected_query
         try:
             with self._mutation_lock():
                 self._load_persisted_graph()
@@ -123,31 +125,38 @@ class MemoryIngestionService:
         return result
 
     def _verify_injected_query(self, vector, collection) -> None:
-        """A query vector must look like this service's embedder's vectors, against a collection that is not
-        recorded for another model. Refusals are the 1A contract errors."""
+        """The query checks for an injected embedder (1C r3, Keel F3). The query vector must be finite, nonzero,
+        as wide as the active generation's vectors and unit length when that spec declares it; the embedder must be
+        the active generation's (full spec); the collection must be recorded for exactly that model, revision and
+        width. An unrecorded collection is accepted only while it is empty, as in 1A. Refusals are 1A errors."""
         values = [float(x) for x in (vector.tolist() if hasattr(vector, "tolist") else vector)]
         problem = idem_v2.vector_problem(values)
         if problem:
             raise EmbeddingDimensionError(f"query vector refused: {problem}")
-        declared = getattr(self._embedder, "spec", None)
-        declared = declared if isinstance(declared, dict) else {}
-        manifest = None
         store = idem_v2.IdemStore.for_indexer(self._indexer, self._kv_store)
-        if store is not None:
-            try:
-                manifest = store.manifest()
-            except Uncertain:
-                manifest = None
-        width = declared.get("dimension") or (manifest or {}).get("spec", {}).get("dimension")
-        if not width:
-            sample = collection.get(limit=1, include=["embeddings"]).get("embeddings")
-            width = len(sample[0]) if sample is not None and len(sample) else None
-        if width and len(values) != width:
-            raise EmbeddingDimensionError(f"query vector has {len(values)} components; the store's vectors {width}")
-        want = declared.get("model_id") or "undeclared"
-        recorded = (collection.metadata or {}).get("embedding_model")
-        if recorded is not None and recorded != want:
-            raise CollectionModelMismatchError(f"collection '{collection.name}' is recorded for {recorded}; "
+        try:
+            manifest = store.manifest() if store is not None else None
+        except Uncertain as e:
+            raise CollectionModelMismatchError(f"query refused: {e}") from None
+        spec = manifest["spec"] if manifest else idem_v2.embedder_spec(self._embedder, len(values))
+        if manifest and idem_v2.canonical(idem_v2.embedder_spec(self._embedder, spec["dimension"])) != idem_v2.canonical(spec):
+            raise CollectionModelMismatchError(f"this service's embedder is not the active generation's "
+                                               f"{spec['model_id']}@{spec['revision']}")
+        if len(values) != spec["dimension"]:
+            raise EmbeddingDimensionError(f"query vector has {len(values)} components; the store's vectors "
+                                          f"{spec['dimension']}")
+        try:
+            idem_v2.conform(spec, [values])
+        except ValueError as e:
+            raise EmbeddingDimensionError(f"query vector refused: {e}") from None
+        want = {"embedding_model": spec["model_id"], "embedding_revision": spec["revision"],
+                "embedding_dim": spec["dimension"]}
+        meta = collection.metadata or {}
+        have = {k: meta.get(k) for k in want}
+        if have == want:
+            return
+        if any(v is not None for v in have.values()) or collection.count():
+            raise CollectionModelMismatchError(f"collection '{collection.name}' is recorded for {have}; "
                                                f"this service's embedder is {want}")
 
     def _idem_checkpoint(self, step: str, chunk_id: Optional[str] = None) -> None:
