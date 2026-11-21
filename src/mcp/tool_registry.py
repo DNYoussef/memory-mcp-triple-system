@@ -45,7 +45,8 @@ def _search_filter_properties() -> Dict[str, Any]:
         "bead": {"type": "string", "description": f"Optional: only memories tagged with this task id ({exact})"},
         "who": {"type": "string", "description": f"Optional: only memories whose who tag is this ({exact})"},
         "when": {"type": "string", "description": f"Optional: only memories whose caller-supplied when tag is this ({exact})"},
-        "offset": {"type": "integer", "description": "Optional: skip this many ranked results (pagination)", "default": 0},
+        "offset": {"type": "integer", "description": "Optional: skip this many ranked results (pagination, 0 to 1000)",
+                   "default": 0},
     }
 
 

@@ -140,8 +140,9 @@ class VectorSearchTool:
         # Search ChromaDB (1A: the collection must be recorded for this model)
         self.indexer.check_query(query_embedding)
         only = {} if ids is None else {"ids": list(ids)}
+        wanted = limit + offset if ids is None else min(limit + offset, len(ids))
         search_results = self.indexer.collection.query(
-            query_embeddings=[query_embedding.tolist()], n_results=limit + offset, **only
+            query_embeddings=[query_embedding.tolist()], n_results=wanted, **only
         )
 
         # Format results (ChromaDB returns dict with lists)

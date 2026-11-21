@@ -179,7 +179,7 @@ def handle_vector_search(
     if problem:
         return _text_result(problem, True)
     # 1D: only a call that uses a filter or an offset passes them (old calls are unchanged)
-    paging = {"filters": filters, "offset": offset} if filters or "offset" in arguments else {}
+    paging = {"filters": filters, "offset": offset} if filters or arguments.get("offset") is not None else {}
 
     tool.kv_store.set("session:last_query_mode", mode)
     tool.kv_store.set("session:last_query_limit", str(limit))
@@ -777,7 +777,7 @@ def handle_unified_search(
     filters, offset, problem = metadata_filter.parse(arguments)
     if problem:
         return _text_result(problem, True)
-    paging = bool(filters) or "offset" in arguments
+    paging = bool(filters) or arguments.get("offset") is not None
 
     if _graph_load_error(tool) or not tool.nexus_processor:
         return handle_vector_search(arguments, tool)

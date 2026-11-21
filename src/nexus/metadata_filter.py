@@ -10,6 +10,7 @@ from typing import Any, Dict, List, Optional, Tuple
 from ..stores.idem_v2 import project_labels, valid_bead
 
 KEYS = ("project", "bead", "who", "when")
+MAX_OFFSET = 1000  # the vector-only fallback asks Chroma for limit + offset rows
 
 
 def _label(value: Any) -> bool:
@@ -24,10 +25,11 @@ def parse(arguments: Dict[str, Any]) -> Tuple[Optional[Dict[str, str]], int, Opt
         if not (valid_bead(value) if key == "bead" else _label(value)):
             return None, 0, (f"invalid {key} filter {value!r}: one nonblank string without control characters"
                              + (" or whitespace" if key == "bead" else ""))
-    offset = arguments.get("offset", 0)
-    if not isinstance(offset, int) or isinstance(offset, bool) or offset < 0:
-        return None, 0, f"invalid offset {offset!r}: a non-negative integer"
-    if filters or "offset" in arguments:
+    paged = arguments.get("offset") is not None
+    offset = arguments["offset"] if paged else 0
+    if not isinstance(offset, int) or isinstance(offset, bool) or not 0 <= offset <= MAX_OFFSET:
+        return None, 0, f"invalid offset {offset!r}: an integer from 0 to {MAX_OFFSET}"
+    if filters or paged:
         limit = arguments.get("limit", 5)
         if not isinstance(limit, int) or isinstance(limit, bool) or not 1 <= limit <= 100:
             return None, 0, f"invalid limit {limit!r}: an integer from 1 to 100"
