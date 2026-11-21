@@ -49,9 +49,16 @@ class TestVectorSearchTool:
         """Test chunker is lazy loaded."""
         assert tool._chunker is None
 
-        with patch("src.mcp.tools.vector_search.SemanticChunker") as MockChunker:
+        with patch("src.mcp.tools.vector_search.SemanticChunker") as MockChunker, patch(
+            "src.mcp.tools.vector_search.get_embedder"
+        ) as shared:
             _ = tool.chunker
             MockChunker.assert_called_once()
+            # 1A: the chunker is built with the shared embedder (Assayer 1A r3, F5)
+            assert (
+                MockChunker.call_args.kwargs["embedding_pipeline"]
+                is shared.return_value
+            )
 
     def test_lazy_loading_embedder(self, tool):
         """Test embedder is lazy loaded."""
@@ -171,7 +178,9 @@ class TestVectorSearchExecution:
         """Test execute calls embedder with query."""
         tool.execute("test query", limit=5)
 
-        tool._embedder.encode_single.assert_called_once_with("test query", prompt_name="SearchQuery")
+        tool._embedder.encode_single.assert_called_once_with(
+            "test query", prompt_name="SearchQuery"
+        )
 
     def test_execute_calls_indexer_search(self, tool):
         """Test execute calls indexer search."""
