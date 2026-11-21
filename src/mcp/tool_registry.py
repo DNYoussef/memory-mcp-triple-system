@@ -225,7 +225,7 @@ def _hipporag_retrieve_tool() -> Dict[str, Any]:
                 },
                 "max_hops": {
                     "type": "integer",
-                    "description": "Optional, with bead: entity-to-entity hops to follow",
+                    "description": "Optional, with bead: entity-to-entity hops to follow (0 to 10)",
                     "default": 1,
                 },
                 "limit": {

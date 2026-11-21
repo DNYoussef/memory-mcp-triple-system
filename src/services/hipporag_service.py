@@ -14,6 +14,9 @@ from loguru import logger
 from .graph_service import GraphService
 from .entity_service import EntityService
 
+MAX_TASK_HOPS = 10  # task recall bounds (1D): the worker is single threaded, so a request must stay small
+MAX_TASK_RESULTS = 100
+
 
 @dataclass
 class QueryEntity:
@@ -289,8 +292,11 @@ class HippoRagService:
             return value is not None and (not isinstance(value, str) or not value.strip()
                                           or any(ord(c) < 32 or ord(c) == 127 for c in value))
 
-        if (not valid_bead(bead) or bad_project(project) or not isinstance(max_hops, int) or max_hops < 0
-                or not isinstance(top_k, int) or top_k <= 0):
+        def count(value: Any, low: int, high: int) -> bool:
+            return isinstance(value, int) and not isinstance(value, bool) and low <= value <= high
+
+        if (not valid_bead(bead) or bad_project(project) or not count(max_hops, 0, MAX_TASK_HOPS)
+                or not count(top_k, 1, MAX_TASK_RESULTS)):
             return {"status": "invalid", "results": [], "seed_ids": []}
 
         def eligible(meta: Dict[str, Any]) -> bool:
@@ -312,6 +318,8 @@ class HippoRagService:
         frontier = set(hop)
         for distance in range(1, max_hops + 1):
             frontier = {e for e in entities_of(frontier) if e not in hop}
+            if not frontier:
+                break
             hop.update({e: distance for e in frontier})
         reached: Dict[str, int] = {}
         for entity, distance in hop.items():

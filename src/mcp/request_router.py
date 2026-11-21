@@ -555,7 +555,8 @@ def _task_recall(arguments: Dict[str, Any], tool: "NexusSearchTool") -> Dict[str
     if got["status"] == "invalid":
         return _text_result(
             "invalid task recall arguments: bead is a task id without whitespace or control characters, project "
-            "one nonblank string (omit it for every project), max_hops an integer >= 0, limit an integer > 0",
+            "one nonblank string (omit it for every project), max_hops an integer from 0 to 10, limit an integer "
+            "from 1 to 100",
             True,
         )
     seeds, results = set(got["seed_ids"]), got["results"]
