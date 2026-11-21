@@ -19,7 +19,6 @@ or onto a collection recorded for another model (see check_vectors, record).
 import hashlib
 import os
 import sys
-import tempfile
 import threading
 import time
 from collections import OrderedDict
@@ -88,7 +87,21 @@ class WeightLoadLockTimeoutError(RuntimeError):
 # One model weight load at a time on this machine, across every worker process: two loads at once failed
 # with a HOST memory allocation error (laneC PHASE0-RESULTS run 1). An OS lock on one byte of a file; the OS
 # drops it when the holder closes the file, also when the holder's process dies.
-WEIGHT_LOCK_PATH = os.path.join(tempfile.gettempdir(), "memory-mcp-weight-load.lock")
+def _machine_lock_path() -> str:
+    """One lock file per machine, whatever TEMP a process has. Windows: the common application data folder
+    (%ProgramData%), read from the shell API rather than the environment. Elsewhere: /tmp, not TMPDIR.
+    ponytail: one user per machine; a second account cannot open a lock file the first one created."""
+    if os.name == "nt":
+        import ctypes
+
+        buf = ctypes.create_unicode_buffer(260)
+        if ctypes.windll.shell32.SHGetFolderPathW(None, 0x23, None, 0, buf) != 0:  # CSIDL_COMMON_APPDATA
+            raise OSError("cannot resolve the common application data folder for the weight-load lock")
+        return os.path.join(buf.value, "memory-mcp", "weight-load.lock")
+    return "/tmp/memory-mcp-weight-load.lock"
+
+
+WEIGHT_LOCK_PATH = _machine_lock_path()
 WEIGHT_LOCK_TIMEOUT_S = 900.0
 
 
@@ -123,6 +136,7 @@ def _unlock(f) -> None:
 @contextmanager
 def weight_load_lock():
     """Hold the machine-wide weight-load lock; wait for it up to WEIGHT_LOCK_TIMEOUT_S, then refuse."""
+    os.makedirs(os.path.dirname(WEIGHT_LOCK_PATH), exist_ok=True)
     with open(WEIGHT_LOCK_PATH, "a+b") as f:
         deadline = time.monotonic() + WEIGHT_LOCK_TIMEOUT_S
         waited = False
