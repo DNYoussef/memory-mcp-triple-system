@@ -101,22 +101,24 @@ class MemoryIngestionService:
         generated: transport-made row fields (tagging timestamps); they are not caller metadata, never enter the
         identity, and are frozen into the plan by the first write only.
         """
-        try:
-            # K5: the outcome record belongs to the owner front; this call only adds what it has verified
-            durable_ack.record_plan(self._indexer, [], False)
-            with self._mutation_lock():
+        # K5: the outcome record is shared by every call on this data root, so it is reset, written and read only
+        # inside the mutation lock (1C r3, Assayer MED-3): another call can never wipe it mid-write.
+        with self._mutation_lock():
+            try:
+                # the outcome record belongs to the owner front; this call only adds what it has verified
+                durable_ack.record_plan(self._indexer, [], False)
                 self._idem_checkpoint("locked")
                 result = self._ingest(text, metadata, source, generated or {})
-        except Exception as e:
-            result = {"success": False, "status": "uncertain", "error": f"Memory store error: {e}"}
-        if not result.get("success"):
-            # a failure after the first write must still say what is in the stores
-            error = str(result.get("error", "unknown error"))
-            outcome = durable_ack.worker_outcome(self._indexer, self._graph_service)
-            if outcome and durable_ack.MARK not in error:  # writes were planned: nothing is confirmed whole
-                error = f"{durable_ack.MARK}: {error}"
-            result["error"] = f"{error}.{outcome}"
-        elif result.get("status") == "stored":
+            except Exception as e:
+                result = {"success": False, "status": "uncertain", "error": f"Memory store error: {e}"}
+            if not result.get("success"):
+                # a failure after the first write must still say what is in the stores
+                error = str(result.get("error", "unknown error"))
+                outcome = durable_ack.worker_outcome(self._indexer, self._graph_service)
+                if outcome and durable_ack.MARK not in error:  # writes were planned: nothing is confirmed whole
+                    error = f"{durable_ack.MARK}: {error}"
+                result["error"] = f"{error}.{outcome}"
+        if result.get("success") and result.get("status") == "stored":
             self._run_lifecycle_maintenance()
         return result
 
