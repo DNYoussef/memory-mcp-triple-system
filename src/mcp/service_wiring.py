@@ -420,31 +420,41 @@ class NexusSearchTool:
         return self.execute_with_status(query, limit, mode)[0]
 
     def execute_with_status(
-        self, query: str, limit: int = 5, mode: str = "execution"
+        self, query: str, limit: int = 5, mode: str = "execution", **paging
     ) -> tuple[List[Dict[str, Any]], List[str]]:
-        """Execute search and return request-local degraded tiers."""
+        """Execute search and return request-local degraded tiers.
+
+        paging (1D, only from calls that use them): filters (metadata_filter) and offset. The vector-only
+        fallback applies the same filter, so a degraded search never widens to unfiltered results."""
         try:
             self.graph_service.ensure_loaded()
             if self.nexus_processor:
-                result, degraded = self._execute_nexus(query, mode, limit)
+                result, degraded = self._execute_nexus(query, mode, limit, **paging)
                 logger.info(f"NexusProcessor success: {len(result)} results")
                 return result, degraded
         except Exception as e:
             logger.warning(f"NexusProcessor failed, falling back: {e}")
 
         logger.info("Using fallback VectorSearchTool")
-        return self.vector_search_tool.execute(query, limit), ["bayesian", "hipporag"]
+        if paging:
+            from ..nexus.metadata_filter import eligible_ids
+
+            filters = paging.get("filters")
+            ids = None if filters is None else eligible_ids(self.vector_search_tool.indexer, filters)
+            paging = {"ids": ids, "offset": paging.get("offset", 0)}
+        return self.vector_search_tool.execute(query, limit, **paging), ["bayesian", "hipporag"]
 
     def _execute_nexus(
-        self, query: str, mode: str, limit: int
+        self, query: str, mode: str, limit: int, filters: Optional[Dict[str, str]] = None, offset: int = 0
     ) -> tuple[List[Dict[str, Any]], List[str]]:
         """Execute via NexusProcessor and format results."""
+        only = {} if filters is None else {"filters": filters}
         nexus_result = self.nexus_processor.process(
-            query=query, mode=mode, top_k=50, token_budget=10000
+            query=query, mode=mode, top_k=50, token_budget=10000, **only
         )
 
         all_results = nexus_result["core"] + nexus_result["extended"]
-        limited_results = all_results[:limit]
+        limited_results = all_results[offset:offset + limit]
 
         formatted = []
         for result in limited_results:

@@ -36,6 +36,19 @@ def get_tool_definitions() -> List[Dict[str, Any]]:
     ]
 
 
+def _search_filter_properties() -> Dict[str, Any]:
+    """1D: optional metadata filters, applied before Nexus ranks anything (exact values, AND together)."""
+    exact = "exact value; filters AND together and are applied before ranking"
+    return {
+        "project": {"type": "string", "description": f"Optional: only memories that belong to this project ({exact}; "
+                    "a note with several projects matches each of them)"},
+        "bead": {"type": "string", "description": f"Optional: only memories tagged with this task id ({exact})"},
+        "who": {"type": "string", "description": f"Optional: only memories whose who tag is this ({exact})"},
+        "when": {"type": "string", "description": f"Optional: only memories whose caller-supplied when tag is this ({exact})"},
+        "offset": {"type": "integer", "description": "Optional: skip this many ranked results (pagination)", "default": 0},
+    }
+
+
 def _vector_search_tool() -> Dict[str, Any]:
     """Vector search tool definition."""
     return {
@@ -63,6 +76,7 @@ def _vector_search_tool() -> Dict[str, Any]:
                     "enum": ["compact", "full"],
                     "default": "full",
                 },
+                **_search_filter_properties(),
             },
             "required": ["query"],
         },
@@ -96,6 +110,7 @@ def _unified_search_tool() -> Dict[str, Any]:
                     "enum": ["compact", "full"],
                     "default": "full",
                 },
+                **_search_filter_properties(),
             },
             "required": ["query"],
         },

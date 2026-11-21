@@ -18,6 +18,7 @@ from typing import Dict, Any, List, Optional, TYPE_CHECKING
 
 from loguru import logger
 from ..modes.mode_detector import ModeDetector
+from ..nexus import metadata_filter
 from ..stores import durable_ack
 
 if TYPE_CHECKING:
@@ -174,12 +175,17 @@ def handle_vector_search(
     limit = arguments.get("limit", 5)
     mode = arguments.get("mode", "execution")
     detail = arguments.get("detail", "full")
+    filters, offset, problem = metadata_filter.parse(arguments)
+    if problem:
+        return _text_result(problem, True)
+    # 1D: only a call that uses a filter or an offset passes them (old calls are unchanged)
+    paging = {"filters": filters, "offset": offset} if filters or "offset" in arguments else {}
 
     tool.kv_store.set("session:last_query_mode", mode)
     tool.kv_store.set("session:last_query_limit", str(limit))
 
     start_time = time.time()
-    results, degraded = tool.execute_with_status(query, limit, mode)
+    results, degraded = tool.execute_with_status(query, limit, mode, **paging)
     elapsed_ms = int((time.time() - start_time) * 1000)
 
     tool.log_event(
@@ -195,6 +201,8 @@ def handle_vector_search(
 
     formatter = _format_result_compact if detail == "compact" else _format_result_full
     content = [formatter(idx, r) for idx, r in enumerate(results, 1)]
+    if paging and not results:
+        content.append({"type": "text", "text": metadata_filter.empty_reason(filters, offset)})
     fault = _graph_load_error(tool)
     if fault:
         content.insert(0, {
@@ -715,17 +723,24 @@ def handle_unified_search(
     limit = arguments.get("limit", 5)
     mode = arguments.get("mode", "execution")
     detail = arguments.get("detail", "full")
+    filters, offset, problem = metadata_filter.parse(arguments)
+    if problem:
+        return _text_result(problem, True)
+    paging = bool(filters) or "offset" in arguments
 
     if _graph_load_error(tool) or not tool.nexus_processor:
         return handle_vector_search(arguments, tool)
 
+    # 1D: a filter goes INTO the Nexus pipeline (eligible ids before any tier ranks), never around it
+    only = {"filters": filters} if filters else {}
     nexus_result = tool.nexus_processor.process(
-        query=query, mode=mode, top_k=50, token_budget=10000
+        query=query, mode=mode, top_k=50, token_budget=10000, **only
     )
 
     combined = nexus_result.get("core", []) + nexus_result.get("extended", [])
-    limited = combined[:limit]
+    limited = combined[offset:offset + limit]
     degraded = nexus_result.get("degraded_tiers", [])
+    reason = metadata_filter.empty_reason(filters, offset) if paging and not limited else None
 
     if detail == "compact":
         content = []
@@ -740,6 +755,8 @@ def handle_unified_search(
                     "text": f"{idx}. ({score:.3f}){tier_tag} {text_preview}...",
                 }
             )
+        if reason:
+            content.append({"type": "text", "text": reason})
         stats = nexus_result.get("pipeline_stats", {})
         content.append(
             {
@@ -753,17 +770,20 @@ def handle_unified_search(
             "degraded_tiers": degraded,
         }
 
+    body = {
+        "results": limited,
+        "pipeline_stats": nexus_result.get("pipeline_stats"),
+        "mode": mode,
+    }
+    if paging:
+        body.update(filter=filters or {}, offset=offset, filter_matched=nexus_result.get("filter_matched"))
+        if reason:
+            body["reason"] = reason
     return {
         "content": [
             {
                 "type": "text",
-                "text": json.dumps(
-                    {
-                        "results": limited,
-                        "pipeline_stats": nexus_result.get("pipeline_stats"),
-                        "mode": mode,
-                    }
-                ),
+                "text": json.dumps(body),
             }
         ],
         "isError": len(degraded) == 3,

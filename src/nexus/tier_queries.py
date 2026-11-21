@@ -27,7 +27,7 @@ class TierQueryMixin:
     """
 
     def _query_vector_tier(
-        self, query: str, top_k: int, status: Optional[dict] = None
+        self, query: str, top_k: int, status: Optional[dict] = None, eligible: Optional[List[str]] = None
     ) -> List[Dict[str, Any]]:
         """
         Query Vector tier (ChromaDB).
@@ -49,9 +49,10 @@ class TierQueryMixin:
             # Generate query embedding
             query_embedding = self.embedding_pipeline.encode([query], prompt_name=QUERY)[0]
 
-            # Search vector index
+            # Search vector index (1D: only the filter's eligible ids, when a filter is given)
+            only = {} if eligible is None else {"ids": eligible}
             raw_results = self.vector_indexer.search_similar(
-                query_embedding=query_embedding, top_k=top_k
+                query_embedding=query_embedding, top_k=top_k, **only
             )
 
             # Convert to standard format
@@ -79,7 +80,7 @@ class TierQueryMixin:
             return []
 
     def _query_hipporag_tier(
-        self, query: str, top_k: int, status: Optional[dict] = None
+        self, query: str, top_k: int, status: Optional[dict] = None, eligible: Optional[List[str]] = None
     ) -> List[Dict[str, Any]]:
         """
         Query HippoRAG tier (Multi-hop graph reasoning).
@@ -98,9 +99,10 @@ class TierQueryMixin:
             return []
 
         try:
-            # Query graph with multi-hop reasoning
+            # Query graph with multi-hop reasoning (1D: rank only eligible chunks, before the top_k cut)
+            only = {} if eligible is None else {"eligible": set(eligible)}
             raw_results = self.graph_query_engine.retrieve_multi_hop(
-                query=query, top_k=top_k, max_hops=3
+                query=query, top_k=top_k, max_hops=3, **only
             )
 
             # Convert to standard format

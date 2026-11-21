@@ -741,6 +741,7 @@ class VectorIndexer:
         query_embedding: List[float],
         top_k: int = 5,
         where: Optional[Dict[str, Any]] = None,
+        ids: Optional[List[str]] = None,
     ) -> List[Dict[str, Any]]:
         """
         Search for similar chunks. Retries on database lock.
@@ -749,6 +750,7 @@ class VectorIndexer:
             query_embedding: Query vector
             top_k: Number of results to return
             where: Optional metadata filter (ChromaDB where clause)
+            ids: Optional: rank only these chunk ids (1D filters); an empty list ranks nothing
 
         Returns:
             List of result dictionaries with 'id', 'document', 'metadata', 'distance'
@@ -756,7 +758,7 @@ class VectorIndexer:
         assert top_k > 0, "top_k must be positive"
         assert len(query_embedding) > 0, "query_embedding cannot be empty"
 
-        if self.collection is None:
+        if self.collection is None or (ids is not None and not ids):
             return []
         self.check_query(query_embedding)
 
@@ -764,6 +766,8 @@ class VectorIndexer:
         query_params = {"query_embeddings": [query_embedding], "n_results": top_k}
         if where is not None:
             query_params["where"] = where
+        if ids is not None:
+            query_params["ids"] = list(ids)
 
         results = self.collection.query(**query_params)
         scale = cosine_distance_scale(self.collection)
