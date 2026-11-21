@@ -116,8 +116,12 @@ class ConsolidationMixin:
                         metadatas[j],
                         similarity,
                     )
-                    processed.add(chunk_ids[j])
+                    # 1C r2 (Keel F1): disjoint pairs per pass. Row i now holds merged text and a new vector,
+                    # so the snapshot's documents[i] / sim_matrix[i] are stale: merging i again in this pass
+                    # wrote i+k over i+j and deleted j's content. The next pass sees the survivor afresh.
+                    processed.update((chunk_ids[i], chunk_ids[j]))
                     consolidated_count += 1
+                    break
 
         return consolidated_count
 
