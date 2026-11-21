@@ -11,6 +11,7 @@ from loguru import logger
 from ...chunking.semantic_chunker import SemanticChunker
 from ...indexing.embedding_pipeline import QUERY, EmbeddingPipeline, get_embedder
 from ...indexing.vector_indexer import VectorIndexer, cosine_distance_scale, resolve_persist_dir
+from ...nexus.metadata_filter import MAX_LIMIT, MAX_OFFSET
 
 
 def _require_config_section(config: Dict[str, Any], section: str) -> None:
@@ -115,7 +116,9 @@ class VectorSearchTool:
 
         return services
 
-    def execute(self, query: str, limit: int = 5, ids: Optional[List[str]] = None, offset: int = 0) -> List[Dict[str, Any]]:
+    def execute(
+        self, query: str, limit: int = 5, ids: Optional[List[str]] = None, offset: Optional[int] = None
+    ) -> List[Dict[str, Any]]:
         """
         Execute vector search.
 
@@ -123,7 +126,9 @@ class VectorSearchTool:
             query: Search query text
             limit: Number of results
             ids: Optional (1D filters): rank only these chunk ids; an empty list ranks nothing
-            offset: Optional: skip this many ranked results
+            offset: Optional (1D paging): skip this many ranked results. A paged call ranks one fixed pool
+                (MAX_OFFSET + MAX_LIMIT rows, or every eligible id if fewer) and slices it, so the pages of
+                one query are disjoint slices of one ranking even on an approximate index. None: the old call.
 
         Returns:
             List of search results with scores
@@ -140,7 +145,8 @@ class VectorSearchTool:
         # Search ChromaDB (1A: the collection must be recorded for this model)
         self.indexer.check_query(query_embedding)
         only = {} if ids is None else {"ids": list(ids)}
-        wanted = limit + offset if ids is None else min(limit + offset, len(ids))
+        pool = limit if offset is None else MAX_OFFSET + MAX_LIMIT
+        wanted = pool if ids is None else min(pool, len(ids))
         search_results = self.indexer.collection.query(
             query_embeddings=[query_embedding.tolist()], n_results=wanted, **only
         )
@@ -169,4 +175,5 @@ class VectorSearchTool:
                 )
 
         logger.info(f"Found {len(results)} results")
-        return results[offset:]
+        start = offset or 0
+        return results[start:start + limit]

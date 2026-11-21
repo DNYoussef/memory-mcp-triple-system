@@ -174,15 +174,48 @@ def fallback_tool():
     return tool, collection
 
 
+POOL = mf.MAX_OFFSET + mf.MAX_LIMIT
+
+
 @pytest.mark.parametrize("ids_, limit, offset, wanted", [
-    (None, 5, 0, 5), (None, 5, 20, 25), (["a", "b", "c"], 10, 0, 3), (["a", "b", "c"], 2, 0, 2),
-    (["a", "b", "c"], 10, 1000, 3),
+    (None, 5, None, 5),  # the old call (no offset): unchanged, n_results = limit
+    (None, 5, 0, POOL), (None, 5, 20, POOL), (["a", "b", "c"], 10, 0, 3), (["a", "b", "c"], 2, 0, 3),
+    (["a", "b", "c"], 10, 1000, 3), ([f"i{n}" for n in range(2000)], 10, 0, POOL),
 ])
-def test_fallback_never_asks_for_more_rows_than_eligible(ids_, limit, offset, wanted):
+def test_fallback_asks_for_one_fixed_pool_never_more_than_eligible(ids_, limit, offset, wanted):
     tool, collection = fallback_tool()
-    assert tool.execute("q", limit, ids=ids_, offset=offset) == []
+    paged = {} if offset is None else {"offset": offset}
+    assert tool.execute("q", limit, ids=ids_, **paged) == []
     assert collection.query.call_args.kwargs["n_results"] == wanted
     assert ("ids" in collection.query.call_args.kwargs) == (ids_ is not None)
+
+
+def ann_tool(n_rows):
+    """A collection whose answer depends on n_results, the way an approximate index can: every n gives its own
+    order. Pages are slices of one ranking only if every page asks the same n_results."""
+    tool, collection = fallback_tool()
+    rows = [f"r{i}" for i in range(n_rows)]
+
+    def query(query_embeddings, n_results, ids=None):
+        pick = sorted(ids if ids is not None else rows, key=lambda r: (int(r[1:]) * (n_results + 7)) % 101)[:n_results]
+        return {"ids": [pick], "documents": [pick], "metadatas": [[{} for _ in pick]],
+                "distances": [[0.0 for _ in pick]]}
+    collection.query.side_effect = query
+    return tool, rows
+
+
+@pytest.mark.parametrize("filtered", [False, True])
+def test_fallback_pages_are_disjoint_slices_of_one_ranking(filtered):
+    tool, rows = ann_tool(60)
+    only = {"ids": rows[:50]} if filtered else {}
+    whole = [r["text"] for r in tool.execute("q", 30, offset=0, **only)]
+    assert len(whole) == 30
+    pages = [[r["text"] for r in tool.execute("q", 10, offset=o, **only)] for o in (0, 10, 20)]
+    assert sum(pages, []) == whole
+    assert len(set(whole)) == 30
+    every = [r["text"] for r in tool.execute("q", 60, offset=0, **only)]
+    assert len(every) == (50 if filtered else 60)
+    assert [r["text"] for r in tool.execute("q", 10, offset=45, **only)] == every[45:55]
 
 
 def test_fallback_empty_ids_ranks_nothing():

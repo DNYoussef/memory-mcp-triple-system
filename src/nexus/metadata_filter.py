@@ -10,7 +10,8 @@ from typing import Any, Dict, List, Optional, Tuple
 from ..stores.idem_v2 import project_labels, valid_bead
 
 KEYS = ("project", "bead", "who", "when")
-MAX_OFFSET = 1000  # the vector-only fallback asks Chroma for limit + offset rows
+MAX_OFFSET = 1000
+MAX_LIMIT = 100  # a paged vector-only fallback ranks one fixed pool of MAX_OFFSET + MAX_LIMIT rows
 
 
 def _label(value: Any) -> bool:
@@ -31,8 +32,8 @@ def parse(arguments: Dict[str, Any]) -> Tuple[Optional[Dict[str, str]], int, Opt
         return None, 0, f"invalid offset {offset!r}: an integer from 0 to {MAX_OFFSET}"
     if filters or paged:
         limit = arguments.get("limit", 5)
-        if not isinstance(limit, int) or isinstance(limit, bool) or not 1 <= limit <= 100:
-            return None, 0, f"invalid limit {limit!r}: an integer from 1 to 100"
+        if not isinstance(limit, int) or isinstance(limit, bool) or not 1 <= limit <= MAX_LIMIT:
+            return None, 0, f"invalid limit {limit!r}: an integer from 1 to {MAX_LIMIT}"
     return filters or None, offset, None
 
 
