@@ -94,6 +94,7 @@ class StageTransitionsMixin:
                 demoted += 1
             except Exception as e:
                 logger.error(f"Failed to demote chunk {chunk_id}: {e}")
+                self._v2_failed(chunk_id, e)
 
         logger.info(f"Demoted {demoted} chunks (>{threshold} days old)")
         return demoted
@@ -171,6 +172,7 @@ class StageTransitionsMixin:
                     archived_count += 1
                 except Exception as e:
                     logger.error(f"Failed to archive v2 chunk {chunk_id}: {e}")
+                    self._v2_failed(chunk_id, e)
                 continue
 
             # Compress and store
@@ -303,6 +305,7 @@ class StageTransitionsMixin:
             return 1
         except Exception as e:
             logger.error(f"Not moving v2 chunk {chunk_id} to rehydratable: {e}")
+            self._v2_failed(chunk_id, e)
             return 0
 
     @guarded_mutation

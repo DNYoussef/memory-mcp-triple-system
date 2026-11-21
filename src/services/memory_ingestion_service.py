@@ -536,6 +536,8 @@ class MemoryIngestionService:
     def _apply_graph(self, chunk: Dict[str, Any]) -> None:
         graph = self._graph_service.get_graph()
         for node in chunk["graph"]["nodes"]:
+            if node["id"] != chunk["id"] and graph.has_node(node["id"]):
+                continue  # 1C r3: a shared target keeps what other notes gave it (verification checks its type only)
             graph.add_node(node["id"], **{k: v for k, v in node.items() if k != "id"})
         for edge in chunk["graph"]["edges"]:
             graph.add_edge(edge["source"], edge["target"],

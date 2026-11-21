@@ -113,6 +113,12 @@ class MemoryLifecycleManager(StageTransitionsMixin, ConsolidationMixin):
         if self._idem.recover(self._idem_checkpoint_now):
             logger.warning("Finished a lifecycle transaction an earlier process left in its journal")
 
+    def _v2_failed(self, chunk_id: str, error: Exception) -> None:
+        """A transition failed inside a lifecycle pass. While a v2 redo journal is pending nothing may change
+        around it (1C r3, Assayer MED-5): the pass stops here, and every later call settles or refuses first."""
+        if self._idem is not None and self._idem.journal_path.exists():
+            raise RuntimeError(f"lifecycle pass stopped at {chunk_id}: its v2 journal is unsettled ({error})") from error
+
     def _idem_lifecycle_checkpoint(self, step: str) -> None:
         """Post-durability boundary hook of a v2 lifecycle transaction (CONTRACT), under the mutation lock. No-op."""
 
