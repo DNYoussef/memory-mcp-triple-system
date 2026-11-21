@@ -12,6 +12,7 @@ import uuid
 import time
 import sqlite3
 import threading
+from pathlib import Path
 from loguru import logger
 
 from ..stores import durable_ack
@@ -96,6 +97,23 @@ def db_retry(func):
     )(func)
 
 
+def cosine_distance_scale(collection) -> float:
+    """Factor that turns a collection's reported distance into cosine distance (1 - cosine), 1C r3.
+
+    cosine and ip spaces report 1 - a.b, which is cosine distance for the unit vectors ip is used for. Chroma's l2
+    space reports SQUARED euclidean distance: 2 - 2 cos for unit vectors, so half of it is cosine distance (for
+    vectors of other lengths it is a monotone stand-in). Every score mapping downstream stays a cosine mapping."""
+    config = getattr(collection, "configuration", None)
+    hnsw = config.get("hnsw") if isinstance(config, dict) else None
+    if isinstance(hnsw, dict) and hnsw.get("space"):
+        space = hnsw["space"]
+    elif isinstance(getattr(collection, "metadata", None), dict):
+        space = collection.metadata.get("hnsw:space", "l2")  # Chroma's default space is l2
+    else:
+        return 1.0  # not a Chroma collection (a test double): its distances are taken as given
+    return 0.5 if space == "l2" else 1.0
+
+
 class VectorIndexer:
     """Manages vector indexing in ChromaDB (embedded)."""
 
@@ -154,6 +172,8 @@ class VectorIndexer:
 
         # Initialize collection immediately (fixes VectorIndexer bug)
         self.create_collection()
+        if collection_name == "memory_chunks":
+            self._bind_active_generation()
 
         # The legacy *_ts backfill no longer runs here. It read every row of the
         # collection on every start, so one stuck collection blocked every tool
@@ -192,6 +212,22 @@ class VectorIndexer:
         # conflicts with the default recorded on existing collections, and embedding_function=None does not
         # help: chromadb 1.3.0 then falls back to that recorded default (laneC/work/p1a/probes).
         self.collection._embedding_function = RefuseImplicitEmbedding()
+
+    def _bind_active_generation(self) -> None:
+        """1C r3: a standalone indexer (a search tool, the Obsidian client) reads the active generation's
+        collection, as the stores do. The manifest (idem_v2, active-generation.json in the data root) is the only
+        selector; an unreadable one raises rather than leaving this indexer on another generation."""
+        path = Path(self.persist_directory).parent / "active-generation.json"
+        if not path.exists():
+            return
+        try:
+            name = json.loads(path.read_bytes())["collection"]
+        except (OSError, ValueError, KeyError, TypeError) as e:
+            raise ValueError(f"{path} is unreadable; not choosing a collection: {e}") from None
+        if not isinstance(name, str):
+            raise ValueError(f"{path} names no collection")
+        if name != self.collection_name:
+            self.use_collection(name)
 
     def use_collection(self, name: str, metadata: Optional[Dict[str, Any]] = None) -> None:
         """1C: point this indexer at another collection (a generation's), with the same refusal of implicit
@@ -724,8 +760,9 @@ class VectorIndexer:
             query_params["where"] = where
 
         results = self.collection.query(**query_params)
+        scale = cosine_distance_scale(self.collection)
 
-        # Format results
+        # Format results (distance: cosine distance whatever the collection's space, 1C r3)
         formatted_results = []
         for i in range(len(results["ids"][0])):
             formatted_results.append(
@@ -733,7 +770,7 @@ class VectorIndexer:
                     "id": results["ids"][0][i],
                     "document": results["documents"][0][i],
                     "metadata": results["metadatas"][0][i],
-                    "distance": results["distances"][0][i],
+                    "distance": results["distances"][0][i] * scale,
                 }
             )
 
