@@ -7,7 +7,6 @@ retrieval. Uses knowledge graph + PPR instead of flat vector similarity.
 NASA Rule 10 Compliant: All functions ≤60 LOC
 """
 
-import json
 from dataclasses import dataclass
 from typing import List, Dict, Any, Optional, Tuple
 from loguru import logger
@@ -284,7 +283,7 @@ class HippoRagService:
         that mention any reached entity, keep the eligible ones (exact project membership; project=None means
         every project), THEN cut to top_k. Text and tags come from the vector store, never from the graph.
         status: ok, degraded (a seed has no graph node; direct memories are still returned) or invalid."""
-        from ..stores.idem_v2 import valid_bead
+        from ..stores.idem_v2 import project_labels, valid_bead
 
         def bad_project(value: Any) -> bool:
             return value is not None and (not isinstance(value, str) or not value.strip()
@@ -295,15 +294,7 @@ class HippoRagService:
             return {"status": "invalid", "results": [], "seed_ids": []}
 
         def eligible(meta: Dict[str, Any]) -> bool:
-            if project is None:
-                return True
-            stored = meta.get("project")
-            try:
-                labels = json.loads(stored) if isinstance(stored, str) else stored
-            except ValueError:
-                labels = stored  # a legacy scalar project label
-            labels = labels if isinstance(labels, list) else [labels]
-            return project in labels
+            return project is None or project in project_labels(meta.get("project"))
 
         include = ["documents", "metadatas"]
         got = indexer.collection.get(where={"bead": bead}, include=include)
