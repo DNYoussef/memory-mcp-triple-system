@@ -73,6 +73,13 @@ def kv_problem(kv_store, key: str, expected: Optional[Any]) -> Optional[str]:
 
 
 # ---------------------------------------------------------------- vector rows
+def collection_dimension(chroma_db, collection: str) -> Optional[int]:
+    """The vector width Chroma recorded for a collection at its first write (None before any write)."""
+    with _ro(chroma_db) as c:
+        row = c.execute("SELECT dimension FROM collections WHERE name=?", (collection,)).fetchone()
+    return None if row is None or row[0] is None else int(row[0])
+
+
 def read_rows(chroma_db, collection: str, ids: Sequence[str]) -> Tuple[Dict[str, Dict[str, Any]], Optional[str]]:
     """({chunk id: {metadata key: typed value, 'chroma:document': text}}, watermark problem or None).
     One snapshot. Each value keeps the type of the column it is stored in (str, int, float, bool).

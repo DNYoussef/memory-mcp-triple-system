@@ -658,8 +658,13 @@ class IdemStore:
         if any(p.is_file() for d in ("ingestion-v2", "lifecycle-v2") for p in (self.data / d).rglob("*")):
             raise Uncertain("plan receipts or lifecycle files exist but no generation is published; not treating "
                             "the store as legacy")
-        sample = col.get(limit=1, include=["embeddings"]).get("embeddings")
-        width = len(sample[0]) if sample is not None and len(sample) else 0
+        # Chroma flake lane: the width is Chroma's own record, not a vector read (an embeddings read can fail with
+        # "Nothing found on disk" on chromadb 1.3.0); an empty legacy collection has width 0, as before
+        width = durable_ack.collection_dimension(Path(self.indexer.persist_directory) / "chroma.sqlite3", col.name)
+        if width is None:
+            if col.count():
+                raise Uncertain(f"legacy collection {col.name} has rows but no recorded vector width")
+            width = 0
         return {"generation": "g1", "collection": col.name, "spec": embedder_spec(None, width), "sidecars": {},
                 "hashes": {}}
 
