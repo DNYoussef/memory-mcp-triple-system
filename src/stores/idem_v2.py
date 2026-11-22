@@ -609,7 +609,7 @@ class IdemStore:
             raise ValueError(f"generation {generation!r} must be 1-32 letters, digits, '_' or '-'")
         old = self.bind()
         if old is None:
-            raise Uncertain("no published generation to migrate from")
+            old = self.legacy_manifest()
         if self.journal_path.exists():  # its vectors belong to the old generation (callers settle it first)
             raise Uncertain("a lifecycle transaction is pending in the journal; settle it before migrating")
         rows, name = self.all_rows(), collection_for(generation)
@@ -643,6 +643,22 @@ class IdemStore:
         adopt(embedder)
         checkpoint("migration:published")
         return {"success": True, "generation": generation, "collection": name, "rows": len(ids), "notes": len(keys)}
+
+    def legacy_manifest(self) -> Dict[str, Any]:
+        """The source generation of a store no v2 write has published (the pre-1C worker's live store, Phase 2):
+        its one collection is g1, recorded as "undeclared" with the width of its stored vectors. It is never
+        published; a migration away from it keeps it as g1's rollback record. Rolling back means running the old
+        runtime, which reads that collection and ignores the manifest."""
+        col = self.indexer.collection
+        if col.name != DEFAULT_COLLECTION:
+            raise Uncertain(f"no published generation, and the selected collection {col.name} is not the legacy "
+                            f"{DEFAULT_COLLECTION}")
+        if self.plan_keys():
+            raise Uncertain("plan receipts exist but no generation is published; not treating the store as legacy")
+        sample = col.get(limit=1, include=["embeddings"]).get("embeddings")
+        width = len(sample[0]) if sample is not None and len(sample) else 0
+        return {"generation": "g1", "collection": col.name, "spec": embedder_spec(None, width), "sidecars": {},
+                "hashes": {}}
 
     def _migrated_sidecars(self, m: Dict[str, Any], keys: Sequence[str], rows: Dict[str, Dict[str, Any]],
                            vectors: Dict[str, List[float]]) -> None:
