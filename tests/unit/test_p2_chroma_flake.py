@@ -54,3 +54,10 @@ def test_legacy_migration_reads_no_old_vector(make, env, broken_vector_reads):
     g2 = svc._indexer.client.get_collection("memory_chunks_g2")
     assert typed(g2, LEGACY["ids"]) == before
 
+
+def test_consolidation_surfaces_a_failed_vector_read(make, env, broken_vector_reads):
+    legacy_store(env)
+    svc = make()
+    broken_vector_reads.add("memory_chunks")
+    with pytest.raises(InternalError, match="Nothing found on disk"):
+        svc._lifecycle_manager.consolidate_similar()
