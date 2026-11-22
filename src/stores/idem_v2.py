@@ -457,20 +457,24 @@ class IdemStore:
         return entries
 
     # ---------------------------------------------------------- vector rows (two authorities)
-    def rows(self, ids: Sequence[str], note_key: Optional[str] = None) -> Dict[str, Dict[str, Any]]:
+    def rows(self, ids: Sequence[str], note_key: Optional[str] = None,
+             vectors: bool = True) -> Dict[str, Dict[str, Any]]:
         """The present rows among ids, plus every row carrying note_key, read from BOTH authorities: Chroma's
-        API (document, metadata, embedding) and its SQL metadata segment (durable_ack.read_rows). They must agree."""
-        col, include, got = self.indexer.collection, ["documents", "metadatas", "embeddings"], {}
+        API (document, metadata, embedding) and its SQL metadata segment (durable_ack.read_rows). They must agree.
+        vectors=False reads no embedding ("embedding" is None): Chroma flake lane, a read that does not need one."""
+        col, got = self.indexer.collection, {}
+        include = ["documents", "metadatas", "embeddings"] if vectors else ["documents", "metadatas"]
         batches = []
         if ids:
             batches.append(col.get(ids=list(ids), include=include))
         if note_key:
             batches.append(col.get(where={"v2_note_key": note_key}, include=include))
         for b in batches:
-            vectors = b.get("embeddings")
-            vectors = [] if vectors is None else vectors
-            for cid, text, meta, vec in zip(b["ids"], b["documents"], b["metadatas"], vectors):
-                got[cid] = {"text": text, "metadata": dict(meta or {}), "embedding": [float(x) for x in vec]}
+            embs = b.get("embeddings") if vectors else None
+            embs = [None] * len(b["ids"]) if embs is None else embs
+            for cid, text, meta, vec in zip(b["ids"], b["documents"], b["metadatas"], embs):
+                got[cid] = {"text": text, "metadata": dict(meta or {}),
+                            "embedding": None if vec is None else [float(x) for x in vec]}
         sql, stale = durable_ack.read_rows(Path(self.indexer.persist_directory) / "chroma.sqlite3",
                                            self.indexer.collection_name, sorted(set(ids) | set(got)))
         if stale:
@@ -483,8 +487,10 @@ class IdemStore:
         return got
 
     def all_rows(self) -> Dict[str, Dict[str, Any]]:
-        # ponytail: one full read; migration re-embeds every row anyway. Page it if collections outgrow RAM.
-        return self.rows(self.indexer.collection.get(include=[])["ids"])
+        """Every row's text and metadata, no embeddings: the migration re-embeds every row and never reads an old
+        vector (Chroma flake lane)."""
+        # ponytail: one full read; page it if collections outgrow RAM.
+        return self.rows(self.indexer.collection.get(include=[])["ids"], vectors=False)
 
     # ---------------------------------------------------------- sidecar refresh
     def _entries(self, plan: Dict[str, Any], markers: Dict[str, Optional[Dict[str, Any]]],

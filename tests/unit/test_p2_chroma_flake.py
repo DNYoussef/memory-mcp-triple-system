@@ -43,3 +43,14 @@ def test_legacy_manifest_of_an_empty_legacy_collection_has_width_zero(make, env,
     broken_vector_reads.add("memory_chunks")
     assert svc._store().legacy_manifest()["spec"]["dimension"] == 0
 
+
+def test_legacy_migration_reads_no_old_vector(make, env, broken_vector_reads):
+    index = legacy_store(env)
+    before = typed(index.collection, LEGACY["ids"])
+    svc = make()
+    broken_vector_reads.add("memory_chunks")
+    reply = svc._idem_migrate("g2", Embedder("unit-fixture-2", width=5, value=0.25))
+    assert reply["success"] and reply["rows"] == 3 and reply["collection"] == "memory_chunks_g2", reply
+    g2 = svc._indexer.client.get_collection("memory_chunks_g2")
+    assert typed(g2, LEGACY["ids"]) == before
+
