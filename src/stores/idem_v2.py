@@ -653,8 +653,11 @@ class IdemStore:
         if col.name != DEFAULT_COLLECTION:
             raise Uncertain(f"no published generation, and the selected collection {col.name} is not the legacy "
                             f"{DEFAULT_COLLECTION}")
-        if self.plan_keys():
-            raise Uncertain("plan receipts exist but no generation is published; not treating the store as legacy")
+        # P2 r2 (Assayer L3): any v2 file (plan, completion receipt, lineage marker, journal) means a damaged v2
+        # store, never a legacy one
+        if any(p.is_file() for d in ("ingestion-v2", "lifecycle-v2") for p in (self.data / d).rglob("*")):
+            raise Uncertain("plan receipts or lifecycle files exist but no generation is published; not treating "
+                            "the store as legacy")
         sample = col.get(limit=1, include=["embeddings"]).get("embeddings")
         width = len(sample[0]) if sample is not None and len(sample) else 0
         return {"generation": "g1", "collection": col.name, "spec": embedder_spec(None, width), "sidecars": {},
