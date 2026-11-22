@@ -29,7 +29,7 @@ from typing import Any, Dict, List, Optional, Tuple
 from loguru import logger
 
 from ..indexing.embedding_pipeline import CollectionModelMismatchError, DocumentEmbedder, EmbeddingDimensionError
-from ..indexing.vector_indexer import VectorIndexer
+from ..indexing.vector_indexer import VectorIndexer, chroma_read
 from ..stores import durable_ack, idem_v2
 from ..stores.idem_v2 import KV_STATES, LIFECYCLE_KEYS, Uncertain
 
@@ -164,7 +164,7 @@ class MemoryIngestionService:
             raise CollectionModelMismatchError(f"collection '{collection.name}' is recorded for {have}; "
                                                f"this service's embedder is {want}")
         if not manifest:  # no v2 store yet: the stored vectors' width is the only record there is
-            sample = collection.get(limit=1, include=["embeddings"]).get("embeddings")
+            sample = chroma_read(self._indexer, lambda c: c.get(limit=1, include=["embeddings"])).get("embeddings")
             if sample is not None and len(sample) and len(sample[0]) != len(values):
                 raise EmbeddingDimensionError(f"query vector has {len(values)} components; the stored vectors "
                                               f"{len(sample[0])}")

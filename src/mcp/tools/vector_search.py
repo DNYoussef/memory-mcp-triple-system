@@ -10,7 +10,7 @@ from loguru import logger
 
 from ...chunking.semantic_chunker import SemanticChunker
 from ...indexing.embedding_pipeline import QUERY, EmbeddingPipeline, get_embedder
-from ...indexing.vector_indexer import VectorIndexer, cosine_distance_scale, resolve_persist_dir
+from ...indexing.vector_indexer import VectorIndexer, chroma_read, cosine_distance_scale, resolve_persist_dir
 from ...nexus.metadata_filter import MAX_LIMIT, MAX_OFFSET
 
 
@@ -147,9 +147,9 @@ class VectorSearchTool:
         only = {} if ids is None else {"ids": list(ids)}
         pool = limit if offset is None else MAX_OFFSET + MAX_LIMIT
         wanted = pool if ids is None else min(pool, len(ids))
-        search_results = self.indexer.collection.query(
+        search_results = chroma_read(self.indexer, lambda c: c.query(
             query_embeddings=[query_embedding.tolist()], n_results=wanted, **only
-        )
+        ))
 
         # Format results (ChromaDB returns dict with lists)
         results = []

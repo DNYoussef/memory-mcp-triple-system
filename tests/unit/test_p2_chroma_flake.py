@@ -9,6 +9,8 @@ import pytest
 from chromadb.api.models.Collection import Collection
 from chromadb.errors import InternalError
 
+from src.indexing.vector_indexer import ChromaReaderBroken
+
 from tests.unit.test_1c_r2 import Embedder, env, make  # noqa: F401  (env and make are fixtures)
 from tests.unit.test_p2_legacy_migration import LEGACY, legacy_store, typed
 
@@ -59,5 +61,6 @@ def test_consolidation_surfaces_a_failed_vector_read(make, env, broken_vector_re
     legacy_store(env)
     svc = make()
     broken_vector_reads.add("memory_chunks")
-    with pytest.raises(InternalError, match="Nothing found on disk"):
+    # reset lane: the read is retried once on a fresh connection; it fails there too, so the error surfaces marked
+    with pytest.raises(ChromaReaderBroken, match="CHROMA-READER-BROKEN.*Nothing found on disk"):
         svc._lifecycle_manager.consolidate_similar()

@@ -5,13 +5,15 @@ Indexes text chunks with embeddings into ChromaDB embedded vector database.
 NASA Rule 10 Compliant: All functions <=60 LOC
 """
 
-from typing import List, Dict, Any, Optional, Tuple
+from typing import List, Dict, Any, Optional, Tuple, Callable, TypeVar
+import gc
 import json
 import os
 import uuid
 import time
 import sqlite3
 import threading
+import weakref
 from pathlib import Path
 from loguru import logger
 
@@ -59,11 +61,13 @@ try:
     import chromadb
     import chromadb.errors
     from chromadb.config import Settings
+    from chromadb.api.client import SharedSystemClient
 
     from chromadb.api.types import EmbeddingFunction
 
     CHROMADB_AVAILABLE = True
     _CHROMA_NOT_FOUND = chromadb.errors.NotFoundError
+    _CHROMA_INTERNAL = chromadb.errors.InternalError
 
     class RefuseImplicitEmbedding(EmbeddingFunction):
         """1A: Chroma never embeds text itself. Its default function is ONNX MiniLM (384 dimensions), a second
@@ -79,7 +83,36 @@ try:
 except ImportError:
     CHROMADB_AVAILABLE = False
     _CHROMA_NOT_FOUND = Exception  # never matched when chromadb absent
+    _CHROMA_INTERNAL = ()  # never matched when chromadb absent
     chromadb = None  # type: ignore[assignment]
+
+
+# Chroma flake lane (David 2026-11-22 18:45: reset connection, restart fallback). chromadb 1.3.0 intermittently raises
+# this InternalError on a read of stored vectors; the files on disk are complete, and the error stays for the life of
+# the backend that raised it, while a NEW backend on the same folder reads the data (laneC PHASE2-REPORT, "Chroma
+# flake lane"). So: discard the backend, reopen, retry the READ once; if that fails too, raise a marked error.
+READER_MARK = "CHROMA-READER-BROKEN"
+_READER_ERROR = ("Error creating hnsw segment reader", "Nothing found on disk")
+_FOLDERS: Dict[str, "weakref.WeakSet[VectorIndexer]"] = {}  # Chroma system identifier -> indexers on that folder
+_FOLDER_LOCK = threading.RLock()
+T = TypeVar("T")
+
+
+class ChromaReaderBroken(RuntimeError):
+    """Chroma's reader error survived a fresh connection. The message starts with READER_MARK, so the caller's
+    Uncertain reply carries it; restarting the worker is the remaining remedy."""
+
+
+def is_reader_error(e: BaseException) -> bool:
+    """Exactly chromadb's "Error creating hnsw segment reader: Nothing found on disk" InternalError."""
+    return isinstance(e, _CHROMA_INTERNAL) and all(part in str(e) for part in _READER_ERROR)
+
+
+def chroma_read(indexer: Any, fn: Callable[[Any], T]) -> T:
+    """fn(collection), a read, through VectorIndexer.read when indexer is one (a test double is read directly)."""
+    if isinstance(indexer, VectorIndexer):
+        return indexer.read(fn)
+    return fn(indexer.collection)
 
 
 # Retry decorator for database operations that may encounter locks
@@ -90,7 +123,7 @@ def db_retry(func):
         wait=wait_exponential(multiplier=0.1, max=2),
         # K5: an unverified write is reported, never replayed; 1A: a contract refusal is final
         retry=retry_if_exception(
-            lambda e: not isinstance(e, (durable_ack.Unverified, EmbeddingContractError))
+            lambda e: not isinstance(e, (durable_ack.Unverified, EmbeddingContractError, ChromaReaderBroken))
         ),
         before_sleep=before_sleep_log(logger, "WARNING"),
         reraise=True,
@@ -170,6 +203,9 @@ class VectorIndexer:
             settings=Settings(anonymized_telemetry=False),
         )
 
+        with _FOLDER_LOCK:
+            _FOLDERS.setdefault(self.client._identifier, weakref.WeakSet()).add(self)
+
         # Initialize collection immediately (fixes VectorIndexer bug)
         self.create_collection()
         if collection_name == "memory_chunks":
@@ -228,6 +264,42 @@ class VectorIndexer:
             raise ValueError(f"{path} names no collection")
         if name != self.collection_name:
             self.use_collection(name)
+
+    def read(self, fn: Callable[[Any], T]) -> T:
+        """Run fn(collection), which must only READ. On exactly Chroma's reader error: reset this folder's connection
+        and run fn once more; if that fails with the reader error again, raise ChromaReaderBroken (READER_MARK). Any
+        other error passes unchanged and nothing is retried. Callers that mutate hold their mutation lock around it."""
+        try:
+            return fn(self.collection)
+        except Exception as e:
+            if not is_reader_error(e):
+                raise
+            logger.warning(f"Chroma reader error on {self.collection_name}; resetting the connection once: {e}")
+        self.reset_connection()
+        try:
+            return fn(self.collection)
+        except Exception as e:
+            if is_reader_error(e):
+                raise ChromaReaderBroken(f"{READER_MARK}: Chroma's reader failed again on a fresh connection; the "
+                                         f"worker needs a restart ({e})") from e
+            raise
+
+    def reset_connection(self) -> None:
+        """Discard this folder's Chroma backend and reopen client and collection for EVERY indexer on the folder,
+        each on the collection it was bound to. A handle kept from before fails loudly (its backend is stopped)."""
+        ident = self.client._identifier
+        with _FOLDER_LOCK:
+            system = SharedSystemClient._identifier_to_system.pop(ident, None)
+            if system is not None:
+                system.stop()
+            del system
+            gc.collect()  # the old backend's files close only when its Rust handle is collected (Windows)
+            for ix in list(_FOLDERS.get(ident, ())):
+                ix.client = chromadb.PersistentClient(path=ix.persist_directory,
+                                                      settings=Settings(anonymized_telemetry=False))
+                collection = ix.client.get_collection(ix.collection_name)
+                collection._embedding_function = RefuseImplicitEmbedding()
+                ix.collection = collection
 
     def use_collection(self, name: str, metadata: Optional[Dict[str, Any]] = None) -> None:
         """1C: point this indexer at another collection (a generation's), with the same refusal of implicit
@@ -769,7 +841,7 @@ class VectorIndexer:
         if ids is not None:
             query_params["ids"] = list(ids)
 
-        results = self.collection.query(**query_params)
+        results = self.read(lambda col: col.query(**query_params))
         scale = cosine_distance_scale(self.collection)
 
         # Format results (distance: cosine distance whatever the collection's space, 1C r3)

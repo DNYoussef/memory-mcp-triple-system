@@ -28,6 +28,7 @@ from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
 from . import durable_ack
+from ..indexing.vector_indexer import chroma_read
 
 VERSION = 2
 STATES = ("active", "demoted", "archived", "rehydratable", "consolidated")
@@ -466,9 +467,9 @@ class IdemStore:
         include = ["documents", "metadatas", "embeddings"] if vectors else ["documents", "metadatas"]
         batches = []
         if ids:
-            batches.append(col.get(ids=list(ids), include=include))
+            batches.append(chroma_read(self.indexer, lambda c: c.get(ids=list(ids), include=include)))
         if note_key:
-            batches.append(col.get(where={"v2_note_key": note_key}, include=include))
+            batches.append(chroma_read(self.indexer, lambda c: c.get(where={"v2_note_key": note_key}, include=include)))
         for b in batches:
             embs = b.get("embeddings") if vectors else None
             embs = [None] * len(b["ids"]) if embs is None else embs
