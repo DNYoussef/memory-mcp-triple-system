@@ -5,9 +5,13 @@ plans. Run RED on edb79c0 first: migrate raised Uncertain("no published generati
 rehearsal could not re-embed the real store through the production path (laneC/work/p2/PHASE2-REPORT.md).
 A fixture embedder stands in for the model; nothing is loaded.
 """
+import gc
 import json
 
+import chromadb
 import pytest
+from chromadb.api.client import SharedSystemClient
+from chromadb.config import Settings
 
 from src.indexing.vector_indexer import VectorIndexer
 from src.stores import durable_ack, idem_v2
@@ -33,6 +37,20 @@ def legacy_store(env):
     return index
 
 
+def on_disk(env):
+    """A client on a NEW Chroma backend for this folder (the one in use is stopped first): verification reads check
+    what is on disk, not a backend's state. Chroma flake lane: a backend that wrote a collection can keep failing
+    vector reads of it ("Nothing found on disk") while a new backend reads the data. Product objects made before
+    this call must not be used after it."""
+    ident = str(env / "chroma")
+    system = SharedSystemClient._identifier_to_system.pop(ident, None)
+    if system is not None:
+        system.stop()
+    del system
+    gc.collect()
+    return chromadb.PersistentClient(path=ident, settings=Settings(anonymized_telemetry=False))
+
+
 def typed(col, ids):
     got = col.get(ids=ids, include=["documents", "metadatas"])
     return {i: durable_ack.digest([d, m]) for i, d, m in zip(got["ids"], got["documents"], got["metadatas"])}
@@ -41,13 +59,13 @@ def typed(col, ids):
 def test_legacy_store_migrates_through_the_production_path(make, env):
     index = legacy_store(env)
     before = typed(index.collection, LEGACY["ids"])
-    other_before = index.client.get_collection("test_other").get(include=["documents", "metadatas", "embeddings"])
+    other_before = on_disk(env).get_collection("test_other").get(include=["documents", "metadatas", "embeddings"])
     svc = make()
     new = Embedder("unit-fixture-2", width=5, value=0.25)
     reply = svc._idem_migrate("g2", new)
     assert reply["success"] and reply["rows"] == 3 and reply["collection"] == "memory_chunks_g2", reply
 
-    client = svc._indexer.client
+    client = on_disk(env)
     g2 = client.get_collection("memory_chunks_g2")
     assert typed(g2, LEGACY["ids"]) == before  # ids, documents, typed metadata unchanged
     got = g2.get(ids=LEGACY["ids"], include=["embeddings"])

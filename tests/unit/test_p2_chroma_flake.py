@@ -12,7 +12,7 @@ from chromadb.errors import InternalError
 from src.indexing.vector_indexer import ChromaReaderBroken
 
 from tests.unit.test_1c_r2 import Embedder, env, make  # noqa: F401  (env and make are fixtures)
-from tests.unit.test_p2_legacy_migration import LEGACY, legacy_store, typed
+from tests.unit.test_p2_legacy_migration import LEGACY, legacy_store, on_disk, typed
 
 FLAKE = "Error executing plan: Internal error: Error creating hnsw segment reader: Nothing found on disk"
 
@@ -53,7 +53,7 @@ def test_legacy_migration_reads_no_old_vector(make, env, broken_vector_reads):
     broken_vector_reads.add("memory_chunks")
     reply = svc._idem_migrate("g2", Embedder("unit-fixture-2", width=5, value=0.25))
     assert reply["success"] and reply["rows"] == 3 and reply["collection"] == "memory_chunks_g2", reply
-    g2 = svc._indexer.client.get_collection("memory_chunks_g2")
+    g2 = on_disk(env).get_collection("memory_chunks_g2")
     assert typed(g2, LEGACY["ids"]) == before
 
 
