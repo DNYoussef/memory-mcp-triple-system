@@ -18,6 +18,37 @@ class BeadsCLIError(RuntimeError):
     """Raised when the Beads CLI cannot return a valid response."""
 
 
+MAX_FILTER_CHARS = 128
+MAX_LABELS = 32
+
+
+def _filter_value(name: str, value: Any) -> str:
+    """One bd filter value. Refused: non-strings, empty, longer than MAX_FILTER_CHARS, a leading '-' (bd would
+    read a flag), whitespace (the cache key joins argv with spaces), ',' (bd splits label lists on it) and
+    control characters including DEL."""
+    if (not isinstance(value, str) or not value or len(value) > MAX_FILTER_CHARS or value.startswith("-")
+            or any(ch.isspace() or ch == "," or ord(ch) < 32 or ord(ch) == 127 for ch in value)):
+        raise ValueError(
+            f"invalid {name} {value!r}: must be a non-empty string of at most {MAX_FILTER_CHARS} characters "
+            "without a leading '-', whitespace, ',' or control characters"
+        )
+    return value
+
+
+def filter_args(label: Any = None, parent: Any = None) -> List[str]:
+    """bd list arguments for the label (str, or a list = ALL of them) and parent filters."""
+    args: List[str] = []
+    if label is not None:
+        labels = [label] if isinstance(label, str) else label
+        if not isinstance(labels, list) or not labels or len(labels) > MAX_LABELS:
+            raise ValueError(f"invalid label: must be a string or a list of 1 to {MAX_LABELS} strings")
+        for item in labels:
+            args.extend(["--label", _filter_value("label", item)])
+    if parent is not None:
+        args.extend(["--parent", _filter_value("parent", parent)])
+    return args
+
+
 def resolve_beads_binary(explicit: Optional[str] = None) -> str:
     """Resolve the bd binary with one precedence across every surface.
 
@@ -242,8 +273,10 @@ class BeadsBridge:
         limit: int = 20,
         brief: bool = True,
         fields: Optional[List[str]] = None,
+        label: Any = None,
+        parent: Optional[str] = None,
     ) -> List[BeadTask]:
-        """Query tasks with filters."""
+        """Query tasks with filters. label: a string, or a list meaning ALL of them; parent: a parent task id."""
         cmd = [self._binary, "list", "--json", "--limit", str(limit)]
         # Note: --brief removed as it's not supported in current bd CLI
         if status:
@@ -252,6 +285,7 @@ class BeadsBridge:
             cmd.extend(["--priority", str(priority)])
         if assignee:
             cmd.extend(["--assignee", assignee])
+        cmd.extend(filter_args(label=label, parent=parent))
 
         data = await self._run_cached(cmd)
         if not isinstance(data, list):

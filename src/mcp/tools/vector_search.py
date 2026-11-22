@@ -5,12 +5,13 @@ Implements vector similarity search using semantic chunking and embeddings.
 NASA Rule 10 Compliant: All functions ≤60 LOC
 """
 
-from typing import List, Dict, Any
+from typing import List, Dict, Any, Optional
 from loguru import logger
 
 from ...chunking.semantic_chunker import SemanticChunker
 from ...indexing.embedding_pipeline import QUERY, EmbeddingPipeline, get_embedder
 from ...indexing.vector_indexer import VectorIndexer, cosine_distance_scale, resolve_persist_dir
+from ...nexus.metadata_filter import MAX_LIMIT, MAX_OFFSET
 
 
 def _require_config_section(config: Dict[str, Any], section: str) -> None:
@@ -115,13 +116,19 @@ class VectorSearchTool:
 
         return services
 
-    def execute(self, query: str, limit: int = 5) -> List[Dict[str, Any]]:
+    def execute(
+        self, query: str, limit: int = 5, ids: Optional[List[str]] = None, offset: Optional[int] = None
+    ) -> List[Dict[str, Any]]:
         """
         Execute vector search.
 
         Args:
             query: Search query text
             limit: Number of results
+            ids: Optional (1D filters): rank only these chunk ids; an empty list ranks nothing
+            offset: Optional (1D paging): skip this many ranked results. A paged call ranks one fixed pool
+                (MAX_OFFSET + MAX_LIMIT rows, or every eligible id if fewer) and slices it, so the pages of
+                one query are disjoint slices of one ranking even on an approximate index. None: the old call.
 
         Returns:
             List of search results with scores
@@ -129,14 +136,19 @@ class VectorSearchTool:
         _validate_search_request(query, limit)
 
         logger.info(f"Vector search: '{query}' (limit={limit})")
+        if ids is not None and not ids:
+            return []
 
         # Generate query embedding
         query_embedding = self.embedder.encode_single(query, prompt_name=QUERY)
 
         # Search ChromaDB (1A: the collection must be recorded for this model)
         self.indexer.check_query(query_embedding)
+        only = {} if ids is None else {"ids": list(ids)}
+        pool = limit if offset is None else MAX_OFFSET + MAX_LIMIT
+        wanted = pool if ids is None else min(pool, len(ids))
         search_results = self.indexer.collection.query(
-            query_embeddings=[query_embedding.tolist()], n_results=limit
+            query_embeddings=[query_embedding.tolist()], n_results=wanted, **only
         )
 
         # Format results (ChromaDB returns dict with lists)
@@ -163,4 +175,5 @@ class VectorSearchTool:
                 )
 
         logger.info(f"Found {len(results)} results")
-        return results
+        start = offset or 0
+        return results[start:start + limit]

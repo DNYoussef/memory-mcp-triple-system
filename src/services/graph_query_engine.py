@@ -112,7 +112,7 @@ class GraphQueryEngine(PPRAlgorithmsMixin):
     # This reduces graph_query_engine.py from ~573 LOC to ~460 LOC (20% reduction)
 
     def rank_chunks_by_ppr(
-        self, ppr_scores: Dict[str, float], top_k: int = 10
+        self, ppr_scores: Dict[str, float], top_k: int = 10, eligible: Optional[set] = None
     ) -> List[Tuple[str, float]]:
         """
         Rank chunks by aggregated PPR scores.
@@ -122,6 +122,7 @@ class GraphQueryEngine(PPRAlgorithmsMixin):
         Args:
             ppr_scores: Dict of node_id -> PPR score
             top_k: Number of top results to return
+            eligible: Optional (1D filters): rank only these chunk ids, before the top_k cut
 
         Returns:
             List of (chunk_id, score) tuples, sorted by score descending
@@ -137,7 +138,7 @@ class GraphQueryEngine(PPRAlgorithmsMixin):
             node_data = self.graph.nodes[node_id]
 
             # Only process chunk nodes
-            if node_data.get("type") != "chunk":
+            if node_data.get("type") != "chunk" or (eligible is not None and node_id not in eligible):
                 continue
 
             # Get entities mentioned in chunk
@@ -449,7 +450,7 @@ class GraphQueryEngine(PPRAlgorithmsMixin):
         return list(chunks)
 
     def retrieve_multi_hop(
-        self, query: str, max_hops: int = 3, top_k: int = 5
+        self, query: str, max_hops: int = 3, top_k: int = 5, eligible: Optional[set] = None
     ) -> List[Dict[str, Any]]:
         """
         Multi-hop retrieval combining entity extraction, PPR, and chunk ranking.
@@ -488,7 +489,7 @@ class GraphQueryEngine(PPRAlgorithmsMixin):
                 return []
 
             # 4. Rank chunks by aggregated PPR scores
-            ranked_chunks = self.rank_chunks_by_ppr(ppr_scores, top_k=top_k)
+            ranked_chunks = self.rank_chunks_by_ppr(ppr_scores, top_k=top_k, eligible=eligible)
 
             # 5. Format results with text and metadata
             results = []

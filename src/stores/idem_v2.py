@@ -164,6 +164,18 @@ def caller_metadata(metadata: Any, default_project: Optional[str]) -> Dict[str, 
     return m
 
 
+def project_labels(stored: Any) -> List[Any]:
+    """A stored row's project labels: the decoded JSON array of a v2 row, else the legacy scalar label itself.
+    Membership is exact equality with one of these labels, never substring matching."""
+    if isinstance(stored, str):
+        try:
+            decoded = json.loads(stored)
+        except ValueError:
+            decoded = None
+        return decoded if isinstance(decoded, list) else [stored]
+    return stored if isinstance(stored, list) else [stored]
+
+
 def identity(text: str, caller: Dict[str, Any]) -> list:
     return [VERSION, sha256(text), caller["project"], caller["who"], caller.get("when"), caller.get("bead")]
 

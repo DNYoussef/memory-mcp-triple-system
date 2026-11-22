@@ -18,6 +18,7 @@ from typing import Dict, Any, List, Optional, TYPE_CHECKING
 
 from loguru import logger
 from ..modes.mode_detector import ModeDetector
+from ..nexus import metadata_filter
 from ..stores import durable_ack
 
 if TYPE_CHECKING:
@@ -174,12 +175,17 @@ def handle_vector_search(
     limit = arguments.get("limit", 5)
     mode = arguments.get("mode", "execution")
     detail = arguments.get("detail", "full")
+    filters, offset, problem = metadata_filter.parse(arguments)
+    if problem:
+        return _text_result(problem, True)
+    # 1D: only a call that uses a filter or an offset passes them (old calls are unchanged)
+    paging = {"filters": filters, "offset": offset} if filters or arguments.get("offset") is not None else {}
 
     tool.kv_store.set("session:last_query_mode", mode)
     tool.kv_store.set("session:last_query_limit", str(limit))
 
     start_time = time.time()
-    results, degraded = tool.execute_with_status(query, limit, mode)
+    results, degraded = tool.execute_with_status(query, limit, mode, **paging)
     elapsed_ms = int((time.time() - start_time) * 1000)
 
     tool.log_event(
@@ -195,6 +201,8 @@ def handle_vector_search(
 
     formatter = _format_result_compact if detail == "compact" else _format_result_full
     content = [formatter(idx, r) for idx, r in enumerate(results, 1)]
+    if paging and not results:
+        content.append({"type": "text", "text": metadata_filter.empty_reason(filters, offset)})
     fault = _graph_load_error(tool)
     if fault:
         content.insert(0, {
@@ -465,10 +473,12 @@ def handle_entity_extraction(
 def handle_hipporag_retrieve(
     arguments: Dict[str, Any], tool: "NexusSearchTool"
 ) -> Dict[str, Any]:
-    """Handle hipporag_retrieve - Full HippoRAG pipeline."""
+    """Handle hipporag_retrieve - Full HippoRAG pipeline. With bead: multi-hop task recall (1D)."""
     query = arguments.get("query", "")
     limit = arguments.get("limit", 10)
     mode = arguments.get("mode", "execution")
+    if any(arguments.get(k) is not None for k in ("bead", "project", "max_hops")):
+        return _task_recall(arguments, tool)
 
     try:
         tool.graph_service.ensure_loaded()
@@ -524,6 +534,55 @@ def handle_hipporag_retrieve(
         }
     except Exception as e:
         return _text_result(f"HippoRAG error: {e}", True)
+
+
+def _task_recall(arguments: Dict[str, Any], tool: "NexusSearchTool") -> Dict[str, Any]:
+    """hipporag_retrieve(bead=...): the task's memories found by their bead tag, then the memories that mention
+    the entities those memories mention (HippoRagService.retrieve_from_task; no task or project graph nodes).
+    project=None searches every project. query is not used."""
+    bead, project = arguments.get("bead"), arguments.get("project")
+    max_hops, limit = arguments.get("max_hops", 1), arguments.get("limit", 10)
+    if bead is None:
+        return _text_result("invalid task recall: project and max_hops need bead (a task id)", True)
+    if getattr(tool, "hipporag_service", None) is None:
+        return _text_result("Task recall unavailable: HippoRAG service not initialized", True)
+    try:
+        got = tool.hipporag_service.retrieve_from_task(
+            bead, tool.vector_search_tool.indexer, project=project, max_hops=max_hops, top_k=limit
+        )
+    except Exception as e:
+        return _text_result(f"HippoRAG error: {e}", True)
+    if got["status"] == "invalid":
+        return _text_result(
+            "invalid task recall arguments: bead is a task id without whitespace or control characters, project "
+            "one nonblank string (omit it for every project), max_hops an integer from 0 to 10, limit an integer "
+            "from 1 to 100",
+            True,
+        )
+    seeds, results = set(got["seed_ids"]), got["results"]
+    scope = f"project {project}" if project is not None else "all projects"
+    content = [{"type": "text", "text": f"=== Task recall: {bead} ({scope}, max_hops={max_hops}) ===\n"}]
+    if not seeds:
+        content.append({"type": "text", "text": f"No memories are tagged with task {bead} in {scope}."})
+    elif len(results) < limit and all(r["chunk_id"] in seeds for r in results):
+        content.append({"type": "text", "text": (
+            "Multi-hop found no other memories: no other eligible memory mentions an entity that the task's "
+            "memories mention.")})
+    if got["status"] == "degraded":
+        content.append({"type": "text", "text": (
+            "DEGRADED: a task memory has no graph node, so multi-hop from it was not possible; "
+            "the task's own memories are still listed.")})
+    for idx, r in enumerate(results, 1):
+        tier = "task" if r["chunk_id"] in seeds else "hipporag"
+        content.append({
+            "type": "text",
+            "text": f"\nResult {idx} [{tier}] (score: {r['score']:.4f}):\n{str(r['text'])[:300]}...\n",
+        })
+    return {
+        "content": content,
+        "isError": False,
+        "degraded_tiers": ["hipporag"] if got["status"] == "degraded" else [],
+    }
 
 
 def handle_detect_mode(
@@ -715,17 +774,24 @@ def handle_unified_search(
     limit = arguments.get("limit", 5)
     mode = arguments.get("mode", "execution")
     detail = arguments.get("detail", "full")
+    filters, offset, problem = metadata_filter.parse(arguments)
+    if problem:
+        return _text_result(problem, True)
+    paging = bool(filters) or arguments.get("offset") is not None
 
     if _graph_load_error(tool) or not tool.nexus_processor:
         return handle_vector_search(arguments, tool)
 
+    # 1D: a filter goes INTO the Nexus pipeline (eligible ids before any tier ranks), never around it
+    only = {"filters": filters} if filters else {}
     nexus_result = tool.nexus_processor.process(
-        query=query, mode=mode, top_k=50, token_budget=10000
+        query=query, mode=mode, top_k=50, token_budget=10000, **only
     )
 
     combined = nexus_result.get("core", []) + nexus_result.get("extended", [])
-    limited = combined[:limit]
+    limited = combined[offset:offset + limit]
     degraded = nexus_result.get("degraded_tiers", [])
+    reason = metadata_filter.empty_reason(filters, offset) if paging and not limited else None
 
     if detail == "compact":
         content = []
@@ -740,6 +806,8 @@ def handle_unified_search(
                     "text": f"{idx}. ({score:.3f}){tier_tag} {text_preview}...",
                 }
             )
+        if reason:
+            content.append({"type": "text", "text": reason})
         stats = nexus_result.get("pipeline_stats", {})
         content.append(
             {
@@ -753,17 +821,20 @@ def handle_unified_search(
             "degraded_tiers": degraded,
         }
 
+    body = {
+        "results": limited,
+        "pipeline_stats": nexus_result.get("pipeline_stats"),
+        "mode": mode,
+    }
+    if paging:
+        body.update(filter=filters or {}, offset=offset, filter_matched=nexus_result.get("filter_matched"))
+        if reason:
+            body["reason"] = reason
     return {
         "content": [
             {
                 "type": "text",
-                "text": json.dumps(
-                    {
-                        "results": limited,
-                        "pipeline_stats": nexus_result.get("pipeline_stats"),
-                        "mode": mode,
-                    }
-                ),
+                "text": json.dumps(body),
             }
         ],
         "isError": len(degraded) == 3,
@@ -911,6 +982,8 @@ def handle_beads_query_tasks(
     priority = arguments.get("priority")
     assignee = arguments.get("assignee")
     limit = arguments.get("limit", 20)
+    # 1D: label/parent are passed only when given, so the unchanged call passes no new keyword
+    extra = {k: arguments[k] for k in ("label", "parent") if arguments.get(k) is not None}
 
     try:
         tasks = _run_coroutine_sync(
@@ -920,6 +993,7 @@ def handle_beads_query_tasks(
                 assignee=assignee,
                 limit=limit,
                 brief=True,
+                **extra,
             ),
             timeout=_BEADS_SYNC_TIMEOUT,
         )
@@ -932,6 +1006,7 @@ def handle_beads_query_tasks(
                 filter_info.append(f"priority={priority}")
             if assignee:
                 filter_info.append(f"assignee={assignee}")
+            filter_info += [f"{k}={v}" for k, v in extra.items()]
             filter_str = ", ".join(filter_info) if filter_info else "no filters"
             return _text_result(f"No tasks found ({filter_str})")
 

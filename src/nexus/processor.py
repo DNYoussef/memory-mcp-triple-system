@@ -96,6 +96,7 @@ class NexusProcessor(TierQueryMixin, ProcessingUtilsMixin):
         mode: str = "execution",
         top_k: int = 50,
         token_budget: int = 10000,
+        filters: Optional[Dict[str, str]] = None,
     ) -> Dict[str, Any]:
         """
         Full 5-step SOP pipeline.
@@ -105,19 +106,26 @@ class NexusProcessor(TierQueryMixin, ProcessingUtilsMixin):
             mode: execution/planning/brainstorming
             top_k: Number of candidates to recall per tier
             token_budget: Maximum tokens in final result
+            filters: Optional 1D metadata filter (metadata_filter.KEYS). The eligible chunk ids are read from the
+                vector authority first; every tier then ranks only them, and the rest of the pipeline is unchanged.
 
         Returns the compressed result and pipeline metadata.
         """
         import time
+        from .metadata_filter import eligible_ids
 
         start = time.time()
 
         # Execute 5-step pipeline
         degraded = {}
+        eligible = None if filters is None else eligible_ids(self.vector_indexer, filters)
+        only = {} if eligible is None else {"eligible": eligible}
         result, stats = self._execute_pipeline(
-            query, mode, top_k, token_budget, degraded
+            query, mode, top_k, token_budget, degraded, **only
         )
         result["degraded_tiers"] = sorted(degraded)
+        if eligible is not None:
+            result["filter_matched"] = len(eligible)
 
         # Add timing metadata
         result["pipeline_stats"] = stats
@@ -137,6 +145,7 @@ class NexusProcessor(TierQueryMixin, ProcessingUtilsMixin):
         top_k: int,
         token_budget: int,
         degraded: Optional[dict] = None,
+        eligible: Optional[List[str]] = None,
     ) -> tuple[Dict[str, Any], Dict[str, Any]]:
         """Execute 5-step pipeline and return result with stats."""
         import time
@@ -144,7 +153,8 @@ class NexusProcessor(TierQueryMixin, ProcessingUtilsMixin):
         stats = {}
 
         # Step 1: Recall
-        candidates, stats = self._step_recall(query, top_k, stats, degraded)
+        only = {} if eligible is None else {"eligible": eligible}
+        candidates, stats = self._step_recall(query, top_k, stats, degraded, **only)
         if not candidates:
             return self._empty_result(mode), stats
 
@@ -281,12 +291,14 @@ class NexusProcessor(TierQueryMixin, ProcessingUtilsMixin):
         top_k: int,
         stats: Dict[str, Any],
         degraded: Optional[dict] = None,
+        eligible: Optional[List[str]] = None,
     ) -> tuple[List[Dict[str, Any]], Dict[str, Any]]:
         """Step 1: Recall candidates."""
         import time
 
         start = time.time()
-        candidates = self.recall(query, top_k=top_k, status=degraded)
+        only = {} if eligible is None else {"eligible": eligible}
+        candidates = self.recall(query, top_k=top_k, status=degraded, **only)
         stats["recall_ms"] = int((time.time() - start) * 1000)
         logger.info(f"Recall: {len(candidates)} candidates in {stats['recall_ms']}ms")
         return candidates, stats
@@ -389,7 +401,7 @@ class NexusProcessor(TierQueryMixin, ProcessingUtilsMixin):
         return result, stats
 
     def recall(
-        self, query: str, top_k: int = 50, status: Optional[dict] = None
+        self, query: str, top_k: int = 50, status: Optional[dict] = None, eligible: Optional[List[str]] = None
     ) -> List[Dict[str, Any]]:
         """
         Step 1: Query all 3 tiers (Vector + HippoRAG + Bayesian).
@@ -397,6 +409,8 @@ class NexusProcessor(TierQueryMixin, ProcessingUtilsMixin):
         Args:
             query: User query text
             top_k: Number of candidates per tier
+            eligible: Optional 1D filter result: the vector and HippoRAG tiers rank only these chunk ids
+                (Bayesian rows are VAR=state pseudo-rows, never documents, and are dropped after ranking)
 
         Returns:
             List of candidates with keys:
@@ -408,12 +422,13 @@ class NexusProcessor(TierQueryMixin, ProcessingUtilsMixin):
         candidates = []
 
         # Query Vector tier
-        vector_results = self._query_vector_tier(query, top_k, status)
+        only = {} if eligible is None else {"eligible": eligible}
+        vector_results = self._query_vector_tier(query, top_k, status, **only)
         candidates.extend(vector_results)
         logger.debug(f"Vector tier: {len(vector_results)} results")
 
         # Query HippoRAG tier
-        hipporag_results = self._query_hipporag_tier(query, top_k, status)
+        hipporag_results = self._query_hipporag_tier(query, top_k, status, **only)
         candidates.extend(hipporag_results)
         logger.debug(f"HippoRAG tier: {len(hipporag_results)} results")
 
