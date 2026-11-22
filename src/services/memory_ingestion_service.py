@@ -356,9 +356,12 @@ class MemoryIngestionService:
                                          "timestamp": base["stored_at"]})
             self._entity_service.add_entities_to_graph(cid, part, scratch)
         g, out = scratch.graph, []
+        # P2: a target the persisted graph already holds keeps its attributes there (_apply_graph never overwrites a
+        # shared target), so the receipt freezes those, not this note's extraction (another entity_type, offsets)
+        existing, _ = self._disk_graph()
         for cid in ids:
             targets = sorted(g.successors(cid))
-            nodes = [dict(g.nodes[cid], id=cid)] + [dict(g.nodes[t], id=t) for t in targets]
+            nodes = [dict(g.nodes[cid], id=cid)] + [dict(existing.get(t, g.nodes[t]), id=t) for t in targets]
             edges = [dict(g.edges[cid, t], source=cid, target=t) for t in targets]
             out.append(json.loads(idem_v2.canonical({"nodes": nodes, "edges": edges})))
         return out
