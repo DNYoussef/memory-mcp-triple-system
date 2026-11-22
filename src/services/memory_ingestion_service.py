@@ -361,6 +361,12 @@ class MemoryIngestionService:
         existing, _ = self._disk_graph()
         for cid in ids:
             targets = sorted(g.successors(cid))
+            for t in targets:  # P2 r2 (Assayer M1): never freeze a damaged persisted target as the receipt
+                if t in existing and (t in ids or existing[t].get("type") != "entity"
+                                      or g.nodes[t].get("type") != "entity"
+                                      or not isinstance(existing[t].get("entity_type"), str)
+                                      or not existing[t]["entity_type"]):
+                    raise Uncertain(f"persisted graph target {t} is not a valid entity; nothing was written")
             nodes = [dict(g.nodes[cid], id=cid)] + [dict(existing.get(t, g.nodes[t]), id=t) for t in targets]
             edges = [dict(g.edges[cid, t], source=cid, target=t) for t in targets]
             out.append(json.loads(idem_v2.canonical({"nodes": nodes, "edges": edges})))
