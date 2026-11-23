@@ -97,6 +97,7 @@ except ImportError:
 # lane"). So: discard the backend, reopen, retry the READ once; if that fails too, release that backend as well and
 # raise a marked error.
 READER_MARK = "CHROMA-READER-BROKEN"
+AFTER_RESET = "chroma_after_reset"  # set on an error a read raised after its reset: db_retry never replays it
 _READER_ERROR = ("Error creating hnsw segment reader", "Nothing found on disk")
 T = TypeVar("T")
 
@@ -170,8 +171,10 @@ def db_retry(func):
         stop=stop_after_attempt(3),
         wait=wait_exponential(multiplier=0.1, max=2),
         # K5: an unverified write is reported, never replayed; 1A: a contract refusal is final
+        # Chroma reset r2 (Keel F3): a read that already went through a reset (VectorIndexer.read) is never replayed
         retry=retry_if_exception(
             lambda e: not isinstance(e, (durable_ack.Unverified, EmbeddingContractError, ChromaReaderBroken))
+            and not getattr(e, AFTER_RESET, False)
         ),
         before_sleep=before_sleep_log(logger, "WARNING"),
         reraise=True,
@@ -316,8 +319,9 @@ class VectorIndexer:
         and run fn once more; if that fails with the reader error again, reset once more (the failed backend is
         released, the next call starts on a fresh one) and raise ChromaReaderBroken (READER_MARK). Any
         other error passes unchanged and nothing is retried, unless a reset by another thread stopped the backend under
-        this read (then it is read once more on the live one). Callers that mutate hold write_lock around it; a reset
-        waits for writers in other threads."""
+        this read (then it is read once more on the live one). Every error raised once a reset has begun carries
+        AFTER_RESET, so db_retry never replays this read. Callers that mutate hold write_lock around it; a reset waits
+        for writers in other threads."""
         if self.client is None:
             return fn(self.collection)
         col = self.collection
@@ -328,12 +332,13 @@ class VectorIndexer:
                 raise
             logger.warning(f"Chroma read on {self.collection_name} failed on a broken or replaced backend; resetting "
                            f"the connection once: {e}")
-        self.reset_connection(failed=col._client)
-        col = self.collection
         try:
+            self.reset_connection(failed=col._client)
+            col = self.collection
             return fn(col)
         except Exception as e:
             if not is_reader_error(e):
+                setattr(e, AFTER_RESET, True)  # Keel r1 F3: read() is the one retry authority for this read
                 raise
             error = e
         try:  # David 2026-11-22 19:00: no restart; the next call reads on a fresh backend, never on this one

@@ -9,6 +9,8 @@ Each test was run RED on 74de1f4 first (laneC/work/chroma-r2/). Fixture embedder
 """
 import threading
 
+import pytest
+from chromadb.api.models.Collection import Collection
 from chromadb.config import System
 from chromadb.errors import InternalError
 
@@ -206,3 +208,27 @@ def test_after_a_failed_fresh_read_the_failed_backends_are_released(make, env, b
     assert len({id(b) for b in failed}) == 2
     assert not any(hasattr(b, "bindings") for b in failed), "FAILED-BACKEND-KEPT"
     assert all(svc._indexer.client._server is not b for b in failed)
+
+
+# ---------------------------------------------------------------- F3: one retry authority
+
+def test_a_read_that_went_through_a_reset_is_not_replayed_by_db_retry(make, monkeypatch):
+    """Keel r1 F3 (work/keel-chroma-audit-r1/product/tests/unit/test_audit_retry.py), through the public search."""
+    index = make()._indexer
+    monkeypatch.setattr(index, "check_query", lambda v: None)
+    calls = []
+
+    def query(self, **kwargs):
+        calls.append(self._client)
+        if len(calls) % 2:
+            raise InternalError(FLAKE)
+        raise InternalError("unrelated second failure")
+
+    monkeypatch.setattr(Collection, "query", query)
+    with pytest.raises(InternalError, match="unrelated second failure"):
+        index.search_similar([1.0, 0.0], top_k=1)
+    assert len(calls) == 2, f"OUTER-RETRY-REPLAYED-READ: {len(calls)} attempts"
+    calls.clear()
+    with pytest.raises(InternalError, match="unrelated second failure"):
+        index.search([1.0, 0.0], top_k=1)
+    assert len(calls) == 2, f"OUTER-RETRY-REPLAYED-READ: {len(calls)} attempts"
