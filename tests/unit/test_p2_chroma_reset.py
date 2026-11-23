@@ -70,6 +70,21 @@ def test_reader_error_on_the_fresh_connection_too_is_uncertain_with_the_marker(m
     assert not (env / "lifecycle-v2" / "pending.json").exists()  # a repeat writes nothing
 
 
+def test_after_an_uncertain_answer_the_next_call_opens_its_own_fresh_connection(make, env, broken):
+    """David 2026-11-22 ~19:00: no restart; the next call that needs the read starts again with a fresh connection,
+    so no broken backend may stay cached in the worker."""
+    svc = make()
+    assert svc.ingest(NOTES[0], dict(META))["status"] == "stored"
+    broken.always = True
+    assert svc.ingest(NOTES[0], dict(META))["status"] == "uncertain"
+    broken.always = False
+    left = svc._indexer.client
+    broken.backends.append(left._server)  # the backend the failed call left behind is still broken
+    again = svc.ingest(NOTES[0], dict(META))
+    assert again["success"] and again["status"] == "already_stored", again
+    assert svc._indexer.client is not left  # this call reset the connection itself
+
+
 def test_any_other_error_is_never_retried(make, env, broken):
     svc = make()
     assert svc.ingest(NOTES[0], dict(META))["status"] == "stored"
