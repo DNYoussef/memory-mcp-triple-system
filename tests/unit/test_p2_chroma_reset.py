@@ -122,3 +122,27 @@ def test_after_a_reset_every_indexer_uses_the_new_backend_and_the_next_write_is_
     assert out.returncode == 0, out.stderr[-2000:]
     ids, widths = json.loads(out.stdout.strip().splitlines()[-1])
     assert ids == second["chunk_ids"] and all(w > 0 for w in widths)
+
+
+def test_refresh_failing_twice_after_the_journal_keeps_the_journal_and_the_next_call_settles(make, env, broken,
+                                                                                              monkeypatch):
+    from src.stores import idem_v2
+
+    svc = make()
+    assert svc.ingest(NOTES[0], dict(META))["status"] == "stored"
+    life, journal, real = svc._lifecycle_manager, env / "lifecycle-v2" / "pending.json", idem_v2.IdemStore.refresh
+
+    def refresh(self, *args, **kw):  # the journal is on disk by now; from here every vector read fails
+        broken.always = True
+        return real(self, *args, **kw)
+
+    monkeypatch.setattr(idem_v2.IdemStore, "refresh", refresh)
+    with pytest.raises(RuntimeError, match=MARK):
+        life.demote_stale_chunks(-1)
+    assert journal.exists()  # the redo journal is untouched: nothing replays a whole write
+    monkeypatch.setattr(idem_v2.IdemStore, "refresh", real)
+    broken.always = False
+    life.demote_stale_chunks(-1)  # the next guarded call settles the journal first
+    assert not journal.exists()
+    again = svc.ingest(NOTES[0], dict(META))
+    assert again["success"] and again["status"] == "already_stored", again
