@@ -6,6 +6,7 @@ NASA Rule 10 Compliant: All functions <=60 LOC
 """
 
 from typing import List, Dict, Any, Optional, Tuple, Callable, TypeVar
+import functools
 import gc
 import json
 import os
@@ -61,7 +62,9 @@ try:
     import chromadb
     import chromadb.errors
     from chromadb.config import Settings
+    from chromadb.api import ServerAPI
     from chromadb.api.client import SharedSystemClient
+    from chromadb.api.models.Collection import Collection
 
     from chromadb.api.types import EmbeddingFunction
 
@@ -87,15 +90,48 @@ except ImportError:
     chromadb = None  # type: ignore[assignment]
 
 
-# Chroma flake lane (David 2026-11-22 18:45: reset connection, restart fallback). chromadb 1.3.0 intermittently raises
-# this InternalError on a read of stored vectors; the files on disk are complete, and the error stays for the life of
-# the backend that raised it, while a NEW backend on the same folder reads the data (laneC PHASE2-REPORT, "Chroma
-# flake lane"). So: discard the backend, reopen, retry the READ once; if that fails too, raise a marked error.
+# Chroma flake lane (David 2026-11-22 18:45 and 19:00: reset connection; after a second failure the call is
+# Uncertain and the next call reads on a fresh connection, no restart). chromadb 1.3.0 intermittently raises this
+# InternalError on a read of stored vectors; the files on disk are complete, and the error stays for the life of the
+# backend that raised it, while a NEW backend on the same folder reads the data (laneC PHASE2-REPORT, "Chroma flake
+# lane"). So: discard the backend, reopen, retry the READ once; if that fails too, raise a marked error.
 READER_MARK = "CHROMA-READER-BROKEN"
 _READER_ERROR = ("Error creating hnsw segment reader", "Nothing found on disk")
-_FOLDERS: Dict[str, "weakref.WeakSet[VectorIndexer]"] = {}  # Chroma system identifier -> indexers on that folder
-_FOLDER_LOCK = threading.RLock()
 T = TypeVar("T")
+
+
+class _Folder:
+    """One Chroma folder in this process: its write lock and the indexers open on it."""
+
+    def __init__(self) -> None:
+        self.lock = threading.RLock()  # the write boundary (write_lock)
+        self.indexers: "weakref.WeakSet[VectorIndexer]" = weakref.WeakSet()
+
+
+_FOLDERS: Dict[str, _Folder] = {}  # Chroma system identifier -> folder
+# Guards _FOLDERS and every backend switch (a reset, an indexer opening). Lock order: a folder's write lock first,
+# then this one; nothing waits for a write lock while holding it.
+_FOLDER_LOCK = threading.RLock()
+
+
+def _folder(ident: str) -> _Folder:
+    with _FOLDER_LOCK:
+        return _FOLDERS.setdefault(ident, _Folder())
+
+
+def _live_backend(ident: str) -> Any:
+    """The backend (Chroma's ServerAPI, a collection's _client) the folder's clients now share; None when there is none."""
+    system = SharedSystemClient._identifier_to_system.get(ident)
+    return None if system is None else system.instance(ServerAPI)
+
+
+def write_lock(indexer: Any) -> "threading.RLock":
+    """The write boundary of indexer's Chroma folder: one re-entrant lock per folder, held by every mutation path
+    (ingestion, lifecycle, migration, the indexer's own writes) and by every connection reset. So a reset waits for a
+    writer in another thread and never stops a backend under a write, while a writer's own read may reset (it
+    re-enters). Anything else (a test double, no Chroma) gets a lock of its own."""
+    client = getattr(indexer, "client", None) if isinstance(indexer, VectorIndexer) else None
+    return _folder(client._identifier).lock if client is not None else threading.RLock()
 
 
 class ChromaReaderBroken(RuntimeError):
@@ -113,6 +149,17 @@ def chroma_read(indexer: Any, fn: Callable[[Any], T]) -> T:
     if isinstance(indexer, VectorIndexer):
         return indexer.read(fn)
     return fn(indexer.collection)
+
+
+def _writes(method):
+    """Run an indexer write inside its folder's write boundary (write_lock): no reset stops the backend under it."""
+
+    @functools.wraps(method)
+    def wrapper(self, *args, **kwargs):
+        with write_lock(self):
+            return method(self, *args, **kwargs)
+
+    return wrapper
 
 
 # Retry decorator for database operations that may encounter locks
@@ -197,19 +244,17 @@ class VectorIndexer:
             self.collection = None
             return
 
-        # Initialize ChromaDB client with persistence (new API)
-        self.client = chromadb.PersistentClient(
-            path=persist_directory,
-            settings=Settings(anonymized_telemetry=False),
-        )
-
+        # No reset can switch the folder's backend while this indexer opens client and collection (Assayer r1 #2);
+        # it joins the folder (and so every later reset) only once its collection is bound.
         with _FOLDER_LOCK:
-            _FOLDERS.setdefault(self.client._identifier, weakref.WeakSet()).add(self)
-
-        # Initialize collection immediately (fixes VectorIndexer bug)
-        self.create_collection()
-        if collection_name == "memory_chunks":
-            self._bind_active_generation()
+            self.client = chromadb.PersistentClient(
+                path=persist_directory,
+                settings=Settings(anonymized_telemetry=False),
+            )
+            self.create_collection()
+            if collection_name == "memory_chunks":
+                self._bind_active_generation()
+            _folder(self.client._identifier).indexers.add(self)
 
         # The legacy *_ts backfill no longer runs here. It read every row of the
         # collection on every start, so one stuck collection blocked every tool
@@ -268,14 +313,20 @@ class VectorIndexer:
     def read(self, fn: Callable[[Any], T]) -> T:
         """Run fn(collection), which must only READ. On exactly Chroma's reader error: reset this folder's connection
         and run fn once more; if that fails with the reader error again, raise ChromaReaderBroken (READER_MARK). Any
-        other error passes unchanged and nothing is retried. Callers that mutate hold their mutation lock around it."""
-        try:
+        other error passes unchanged and nothing is retried, unless a reset by another thread stopped the backend under
+        this read (then it is read once more on the live one). Callers that mutate hold write_lock around it; a reset
+        waits for writers in other threads."""
+        if self.client is None:
             return fn(self.collection)
+        col = self.collection
+        try:
+            return fn(col)
         except Exception as e:
-            if not is_reader_error(e):
+            if not (is_reader_error(e) or self._replaced(col)):
                 raise
-            logger.warning(f"Chroma reader error on {self.collection_name}; resetting the connection once: {e}")
-        self.reset_connection()
+            logger.warning(f"Chroma read on {self.collection_name} failed on a broken or replaced backend; resetting "
+                           f"the connection once: {e}")
+        self.reset_connection(failed=col._client)
         try:
             return fn(self.collection)
         except Exception as e:
@@ -284,22 +335,41 @@ class VectorIndexer:
                                          f"worker needs a restart ({e})") from e
             raise
 
-    def reset_connection(self) -> None:
-        """Discard this folder's Chroma backend and reopen client and collection for EVERY indexer on the folder,
-        each on the collection it was bound to. A handle kept from before fails loudly (its backend is stopped)."""
+    def _replaced(self, col: Any) -> bool:
+        """col is a Chroma collection whose backend is no longer the folder's live one (a reset stopped it)."""
+        return isinstance(col, Collection) and col._client is not _live_backend(self.client._identifier)
+
+    def reset_connection(self, failed: Any = None) -> None:
+        """Discard this folder's Chroma backend and reopen client and collection for EVERY indexer on the folder, each
+        on the collection it is bound to. Runs under the folder's write lock (write_lock): it waits for a writer in
+        another thread and re-enters for a writer's own read, so a backend is never stopped under a write.
+        failed: the backend (a collection's _client) a read failed on. When the folder has already moved past it
+        (another reader reset first), nothing is stopped; indexers still on a stopped backend are reopened."""
         ident = self.client._identifier
-        with _FOLDER_LOCK:
-            system = SharedSystemClient._identifier_to_system.pop(ident, None)
-            if system is not None:
-                system.stop()
-            del system
-            gc.collect()  # the old backend's files close only when its Rust handle is collected (Windows)
-            for ix in list(_FOLDERS.get(ident, ())):
-                ix.client = chromadb.PersistentClient(path=ix.persist_directory,
-                                                      settings=Settings(anonymized_telemetry=False))
-                collection = ix.client.get_collection(ix.collection_name)
-                collection._embedding_function = RefuseImplicitEmbedding()
-                ix.collection = collection
+        folder = _folder(ident)
+        with folder.lock, _FOLDER_LOCK:
+            live = _live_backend(ident)
+            if live is not None and (failed is None or failed is live):
+                SharedSystemClient._identifier_to_system.pop(ident).stop()
+                live = None
+                gc.collect()  # the old backend's files close only when its Rust handle is collected (Windows)
+            errors = []
+            for ix in list(folder.indexers):
+                if ix.client._server is not _live_backend(ident):
+                    try:
+                        ix._open()
+                    except Exception as e:  # the others are still reopened; this one stays stale and is retried
+                        errors.append(e)
+            if errors:
+                raise errors[0]
+
+    def _open(self) -> None:
+        """Reopen this indexer on its folder's live backend (a new one when there is none), on the collection it is
+        bound to. Client and collection change together or not at all."""
+        client = chromadb.PersistentClient(path=self.persist_directory, settings=Settings(anonymized_telemetry=False))
+        collection = client.get_collection(self.collection_name)
+        collection._embedding_function = RefuseImplicitEmbedding()
+        self.client, self.collection = client, collection
 
     def use_collection(self, name: str, metadata: Optional[Dict[str, Any]] = None) -> None:
         """1C: point this indexer at another collection (a generation's), with the same refusal of implicit
@@ -315,6 +385,7 @@ class VectorIndexer:
         collection._embedding_function = RefuseImplicitEmbedding()
         self.collection, self.collection_name = collection, name
 
+    @_writes
     def _backfill_legacy_metadata(self) -> int:
         """Backfill created_at_ts and last_accessed_ts on legacy chunks.
 
@@ -447,6 +518,7 @@ class VectorIndexer:
         pipe = embedding_pipeline.check_vectors([query_embedding], QUERY)
         self._check_record(pipe, write=False)
 
+    @_writes
     def _verified_add(self, ids, embeddings, documents, metadatas) -> Dict[str, str]:
         """K5: add, then confirm from a fresh read that exactly these rows are in the store.
         Returns {id: digest of the row as read back}; raises durable_ack.Unverified otherwise."""
@@ -714,6 +786,7 @@ class VectorIndexer:
             return False
 
     @db_retry
+    @_writes
     def delete_chunks(self, ids: List[str]) -> bool:
         """
         Delete chunks by IDs from the collection. Retries on database lock.
@@ -746,6 +819,7 @@ class VectorIndexer:
             return False
 
     @db_retry
+    @_writes
     def update_chunks(
         self,
         ids: List[str],

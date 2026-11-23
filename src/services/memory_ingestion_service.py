@@ -19,7 +19,6 @@ Receipt files and their checks: src/stores/idem_v2.py.
 import json
 import os
 import sqlite3
-import threading
 import time
 from contextlib import closing
 from datetime import datetime
@@ -29,7 +28,7 @@ from typing import Any, Dict, List, Optional, Tuple
 from loguru import logger
 
 from ..indexing.embedding_pipeline import CollectionModelMismatchError, DocumentEmbedder, EmbeddingDimensionError
-from ..indexing.vector_indexer import VectorIndexer, chroma_read
+from ..indexing.vector_indexer import VectorIndexer, chroma_read, write_lock
 from ..stores import durable_ack, idem_v2
 from ..stores.idem_v2 import KV_STATES, LIFECYCLE_KEYS, Uncertain
 
@@ -69,7 +68,7 @@ class MemoryIngestionService:
         self._event_log = event_log
         self._chunker = chunker
         self._kv_store = kv_store
-        self._own_lock = threading.RLock()
+        self._own_lock = write_lock(indexer)  # the Chroma folder's write boundary (no lifecycle manager given)
         if hasattr(indexer, "check_query"):
             # 1C r2/r3 (Keel F3): with the pinned model (DocumentEmbedder) the 1A provenance checks apply, and a
             # verifier an earlier service left on a reused indexer is cleared. A caller that injected its own
@@ -272,7 +271,8 @@ class MemoryIngestionService:
         return store
 
     def _mutation_lock(self):
-        """The lifecycle manager's lock: ingestion and lifecycle mutations share one serialization boundary."""
+        """The lifecycle manager's lock: ingestion and lifecycle mutations share one serialization boundary, the Chroma
+        folder's write lock (vector_indexer.write_lock), which connection resets wait for."""
         lock = getattr(self._lifecycle_manager, "_mutation_lock", None)
         return lock if lock is not None else self._own_lock
 
@@ -521,13 +521,12 @@ class MemoryIngestionService:
 
     def _repair(self, store, plan, plan_bytes, found) -> None:
         """Write the proven-missing effects of an incomplete plan, in plan order, from the frozen plan and sidecar."""
-        collection = self._indexer.collection
         for info in found["chunks"]:
             chunk, state, row = info["chunk"], info["state"], info["row"]
             cid = chunk["id"]
             written = state == "active" and row is None
-            if written:
-                collection.add(ids=[cid], documents=[chunk["text"]], metadatas=[chunk["metadata"]],
+            if written:  # the indexer's handle at each write: a reset in this section reopened it (round 2, F1)
+                self._indexer.collection.add(ids=[cid], documents=[chunk["text"]], metadatas=[chunk["metadata"]],
                                embeddings=[info["values"]])
             self._idem_checkpoint("vector_write", cid)
             if info["current"] == cid and (written or row is not None):

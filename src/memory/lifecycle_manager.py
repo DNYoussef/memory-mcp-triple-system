@@ -19,7 +19,6 @@ from typing import Dict, List, Any, Optional
 from datetime import datetime
 import ast
 import json
-import threading
 from loguru import logger
 
 # Import mixins for modular architecture (ISS-006 fix)
@@ -28,6 +27,7 @@ from .consolidation import ConsolidationMixin
 from ._mutation_lock import guarded_mutation
 from ..stores import durable_ack, idem_v2
 from ..indexing.embedding_pipeline import DOCUMENT
+from ..indexing.vector_indexer import write_lock
 
 # Archival keeps ONLY the summary (the chunk is deleted from the vector store),
 # so this budget is the bound on irreversible loss. A document within budget is
@@ -70,8 +70,10 @@ class MemoryLifecycleManager(StageTransitionsMixin, ConsolidationMixin):
         # mixins, plus consolidate - acquires this lock (via @guarded_mutation)
         # so concurrent to_thread workers cannot interleave Chroma mutations.
         # RLock so a guarded method calling another on the same thread re-enters
-        # instead of self-deadlocking.
-        self._mutation_lock = threading.RLock()
+        # instead of self-deadlocking. Chroma reset round 2 (Keel F1): it is the
+        # Chroma folder's write lock, so a connection reset waits for these
+        # mutations (and for ingestion's, which share it).
+        self._mutation_lock = write_lock(vector_indexer)
 
         # Stage configuration
         self.stages = {

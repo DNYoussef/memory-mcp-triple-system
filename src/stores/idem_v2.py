@@ -463,7 +463,7 @@ class IdemStore:
         """The present rows among ids, plus every row carrying note_key, read from BOTH authorities: Chroma's
         API (document, metadata, embedding) and its SQL metadata segment (durable_ack.read_rows). They must agree.
         vectors=False reads no embedding ("embedding" is None): Chroma flake lane, a read that does not need one."""
-        col, got = self.indexer.collection, {}
+        got: Dict[str, Dict[str, Any]] = {}
         include = ["documents", "metadatas", "embeddings"] if vectors else ["documents", "metadatas"]
         batches = []
         if ids:
@@ -575,13 +575,14 @@ class IdemStore:
         return True
 
     def _apply(self, tx: Dict[str, Any], checkpoint: Callable[[str], None]) -> None:
-        op, col = tx["operation"], self.indexer.collection
-        for cid, row in tx["rows"].items():
+        op = tx["operation"]
+        for cid, row in tx["rows"].items():  # the indexer's handle at each write: a reset in this section reopened it
             if row is None:
-                col.delete(ids=[cid])
+                self.indexer.collection.delete(ids=[cid])
                 problem = durable_ack.absent_problem(self.indexer, [cid])
             else:
-                col.upsert(ids=[cid], documents=[row["text"]], metadatas=[row["metadata"]], embeddings=[row["embedding"]])
+                self.indexer.collection.upsert(ids=[cid], documents=[row["text"]], metadatas=[row["metadata"]],
+                                               embeddings=[row["embedding"]])
                 problem = durable_ack.rows_problem(self.indexer, [cid], [row["text"]], [row["metadata"]])[0]
             if problem:
                 raise Uncertain(problem)
@@ -631,10 +632,10 @@ class IdemStore:
         conform(spec, vectors.values())
         if old["generation"] == generation and old["spec"] != spec:
             raise Uncertain(f"generation {generation} is already published with another configuration")
-        previous = self.indexer.collection
+        previous = self.indexer.collection_name
         self.indexer.use_collection(name, metadata=dict(generation_hnsw(spec), generation=generation))
-        target = self.indexer.collection
-        self.indexer.collection, self.indexer.collection_name = previous, previous.name  # stay on the old one
+        target = self.indexer.collection  # no read runs while it is used: no reset can stop its backend
+        self.indexer.use_collection(previous)  # stay on the old one until publication
         for cid in ids:
             target.upsert(ids=[cid], documents=[rows[cid]["text"]], metadatas=[rows[cid]["metadata"]],
                           embeddings=[vectors[cid]])
@@ -645,7 +646,8 @@ class IdemStore:
         checkpoint("migration:sidecars")
         if old["generation"] != generation:
             write_atomic(self.data / "generations" / old["generation"] / "rollback.json", canonical(old).encode("ascii"))
-        self.indexer.collection, self.indexer.collection_name = target, name
+        # by name, not the target handle: a read in this thread since the upserts may have reset the connection
+        self.indexer.use_collection(name)
         self.publish(new)
         adopt(embedder)
         checkpoint("migration:published")
