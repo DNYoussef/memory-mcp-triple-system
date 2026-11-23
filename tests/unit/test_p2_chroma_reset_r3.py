@@ -193,6 +193,32 @@ def test_refresh_left_stale_keeps_the_journal_until_a_call_reopens_and_settles(m
     assert again["success"] and again["status"] == "already_stored", again
 
 
+def test_a_store_left_stale_with_a_pending_journal_reopens_before_it_settles(make, env, broken, opens, monkeypatch):
+    from src.stores import idem_v2
+
+    svc = make()
+    assert svc.ingest(NOTES[0], dict(META))["status"] == "stored"
+    life, journal, real = svc._lifecycle_manager, env / "lifecycle-v2" / "pending.json", idem_v2.IdemStore.refresh
+
+    def refresh(self, *args, **kw):  # as above: the journal stays and the indexer is left on a stopped backend
+        broken.always = True
+        opens.fail = {opens.count + 2}
+        return real(self, *args, **kw)
+
+    monkeypatch.setattr(idem_v2.IdemStore, "refresh", refresh)
+    with pytest.raises(RuntimeError, match=READER_MARK):
+        life.demote_stale_chunks(-1)
+    monkeypatch.setattr(idem_v2.IdemStore, "refresh", real)
+    broken.always = False
+    opens.fail = {opens.count + 1}  # the store's reopen fails too: Uncertain with the marker, journal untouched
+    reply = svc.ingest(NOTES[0], dict(META))
+    assert reply["status"] == "uncertain" and READER_MARK in reply["error"], reply
+    assert journal.exists()
+    again = svc.ingest(NOTES[0], dict(META))  # this store reopens, settles the journal, then verifies
+    assert again["success"] and again["status"] == "already_stored", again
+    assert not journal.exists()
+
+
 # ---------------------------------------------------------------- Assayer r2 finding 2: off the event loop
 
 def test_raptor_cluster_reads_chroma_off_the_event_loop(monkeypatch):

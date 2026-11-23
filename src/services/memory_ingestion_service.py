@@ -28,7 +28,7 @@ from typing import Any, Dict, List, Optional, Tuple
 from loguru import logger
 
 from ..indexing.embedding_pipeline import CollectionModelMismatchError, DocumentEmbedder, EmbeddingDimensionError
-from ..indexing.vector_indexer import VectorIndexer, chroma_read, write_lock
+from ..indexing.vector_indexer import VectorIndexer, chroma_read, reopen_if_stale, write_lock
 from ..stores import durable_ack, idem_v2
 from ..stores.idem_v2 import KV_STATES, LIFECYCLE_KEYS, Uncertain
 
@@ -190,6 +190,7 @@ class MemoryIngestionService:
     def _settle_journal(self, store) -> bool:
         """Finish lifecycle work an earlier call or process left in the redo journal, through the lifecycle
         manager's checkpoint hook. Raises Uncertain when it cannot be finished: the caller then refuses."""
+        reopen_if_stale(self._indexer)  # Keel r2 F2: the journal's writes never go to a stopped backend
         hook = getattr(self._lifecycle_manager, "_idem_checkpoint_now", None)
         return store.recover(hook if callable(hook) else (lambda step: None))
 
