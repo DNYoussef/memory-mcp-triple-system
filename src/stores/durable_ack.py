@@ -74,10 +74,19 @@ def kv_problem(kv_store, key: str, expected: Optional[Any]) -> Optional[str]:
 
 # ---------------------------------------------------------------- vector rows
 def collection_dimension(chroma_db, collection: str) -> Optional[int]:
-    """The vector width Chroma recorded for a collection at its first write (None before any write)."""
-    with _ro(chroma_db) as c:
-        row = c.execute("SELECT dimension FROM collections WHERE name=?", (collection,)).fetchone()
-    return None if row is None or row[0] is None else int(row[0])
+    """The vector width Chroma recorded for a collection at its first write (None before any write). ValueError when
+    it cannot be read or is not a positive integer (Assayer chroma r1 #4): a width is never guessed."""
+    try:
+        with _ro(chroma_db) as c:
+            row = c.execute("SELECT dimension FROM collections WHERE name=?", (collection,)).fetchone()
+    except sqlite3.Error as e:
+        raise ValueError(f"cannot read the recorded vector width of {collection!r}: {e}") from None
+    if row is None or row[0] is None:
+        return None
+    width = row[0]
+    if not isinstance(width, int) or isinstance(width, bool) or width <= 0:
+        raise ValueError(f"recorded vector width {width!r} of {collection!r} is not a positive integer")
+    return width
 
 
 def read_rows(chroma_db, collection: str, ids: Sequence[str]) -> Tuple[Dict[str, Dict[str, Any]], Optional[str]]:

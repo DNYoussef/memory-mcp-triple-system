@@ -7,6 +7,7 @@ backend too, that backend is released and the next call starts on another one; a
 never replayed by db_retry; Chroma's recorded vector width is refused when unreadable or not positive.
 Each test was run RED on 74de1f4 first (laneC/work/chroma-r2/). Fixture embedders only; nothing is loaded.
 """
+import sqlite3
 import threading
 
 import pytest
@@ -232,3 +233,37 @@ def test_a_read_that_went_through_a_reset_is_not_replayed_by_db_retry(make, monk
     with pytest.raises(InternalError, match="unrelated second failure"):
         index.search([1.0, 0.0], top_k=1)
     assert len(calls) == 2, f"OUTER-RETRY-REPLAYED-READ: {len(calls)} attempts"
+
+
+# ---------------------------------------------------------------- Assayer 4: the recorded width
+
+def test_recorded_width_refuses_an_unreadable_database_and_a_width_that_is_not_positive(tmp_path):
+    bad = tmp_path / "not-sqlite.sqlite3"
+    bad.write_bytes(b"this is not a database" * 64)
+    with pytest.raises(ValueError, match="cannot read"):
+        durable_ack.collection_dimension(bad, "memory_chunks")
+    db = tmp_path / "chroma.sqlite3"
+    con = sqlite3.connect(db)
+    with con:
+        con.execute("CREATE TABLE collections (name TEXT, dimension INTEGER)")
+        con.executemany("INSERT INTO collections VALUES (?, ?)", [("zero", 0), ("minus", -3), ("ok", 384), ("none", None)])
+    con.close()
+    for name in ("zero", "minus"):
+        with pytest.raises(ValueError, match="not a positive"):
+            durable_ack.collection_dimension(db, name)
+    assert durable_ack.collection_dimension(db, "ok") == 384
+    assert durable_ack.collection_dimension(db, "none") is None
+    assert durable_ack.collection_dimension(db, "absent") is None
+
+
+def test_a_legacy_store_with_a_recorded_width_that_is_not_positive_is_uncertain(make, env):
+    from src.stores import idem_v2
+
+    legacy_store(env)
+    svc = make()
+    con = sqlite3.connect(env / "chroma" / "chroma.sqlite3")
+    with con:
+        con.execute("UPDATE collections SET dimension=0 WHERE name='memory_chunks'")
+    con.close()
+    with pytest.raises(idem_v2.Uncertain, match="not a positive integer"):
+        svc._store().legacy_manifest()

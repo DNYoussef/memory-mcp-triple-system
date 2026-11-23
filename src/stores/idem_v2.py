@@ -669,7 +669,10 @@ class IdemStore:
                             "the store as legacy")
         # Chroma flake lane: the width is Chroma's own record, not a vector read (an embeddings read can fail with
         # "Nothing found on disk" on chromadb 1.3.0); an empty legacy collection has width 0, as before
-        width = durable_ack.collection_dimension(Path(self.indexer.persist_directory) / "chroma.sqlite3", col.name)
+        try:
+            width = durable_ack.collection_dimension(Path(self.indexer.persist_directory) / "chroma.sqlite3", col.name)
+        except ValueError as e:
+            raise Uncertain(f"legacy collection {col.name}: {e}") from None
         if width is None:
             if col.count():
                 raise Uncertain(f"legacy collection {col.name} has rows but no recorded vector width")
