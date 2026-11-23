@@ -19,7 +19,6 @@ Receipt files and their checks: src/stores/idem_v2.py.
 import json
 import os
 import sqlite3
-import threading
 import time
 from contextlib import closing
 from datetime import datetime
@@ -29,7 +28,7 @@ from typing import Any, Dict, List, Optional, Tuple
 from loguru import logger
 
 from ..indexing.embedding_pipeline import CollectionModelMismatchError, DocumentEmbedder, EmbeddingDimensionError
-from ..indexing.vector_indexer import VectorIndexer
+from ..indexing.vector_indexer import VectorIndexer, chroma_read, reopen_if_stale, write_lock
 from ..stores import durable_ack, idem_v2
 from ..stores.idem_v2 import KV_STATES, LIFECYCLE_KEYS, Uncertain
 
@@ -69,7 +68,7 @@ class MemoryIngestionService:
         self._event_log = event_log
         self._chunker = chunker
         self._kv_store = kv_store
-        self._own_lock = threading.RLock()
+        self._own_lock = write_lock(indexer)  # the Chroma folder's write boundary (no lifecycle manager given)
         if hasattr(indexer, "check_query"):
             # 1C r2/r3 (Keel F3): with the pinned model (DocumentEmbedder) the 1A provenance checks apply, and a
             # verifier an earlier service left on a reused indexer is cleared. A caller that injected its own
@@ -164,7 +163,7 @@ class MemoryIngestionService:
             raise CollectionModelMismatchError(f"collection '{collection.name}' is recorded for {have}; "
                                                f"this service's embedder is {want}")
         if not manifest:  # no v2 store yet: the stored vectors' width is the only record there is
-            sample = collection.get(limit=1, include=["embeddings"]).get("embeddings")
+            sample = chroma_read(self._indexer, lambda c: c.get(limit=1, include=["embeddings"])).get("embeddings")
             if sample is not None and len(sample) and len(sample[0]) != len(values):
                 raise EmbeddingDimensionError(f"query vector has {len(values)} components; the stored vectors "
                                               f"{len(sample[0])}")
@@ -191,6 +190,7 @@ class MemoryIngestionService:
     def _settle_journal(self, store) -> bool:
         """Finish lifecycle work an earlier call or process left in the redo journal, through the lifecycle
         manager's checkpoint hook. Raises Uncertain when it cannot be finished: the caller then refuses."""
+        reopen_if_stale(self._indexer)  # Keel r2 F2: the journal's writes never go to a stopped backend
         hook = getattr(self._lifecycle_manager, "_idem_checkpoint_now", None)
         return store.recover(hook if callable(hook) else (lambda step: None))
 
@@ -272,7 +272,8 @@ class MemoryIngestionService:
         return store
 
     def _mutation_lock(self):
-        """The lifecycle manager's lock: ingestion and lifecycle mutations share one serialization boundary."""
+        """The lifecycle manager's lock: ingestion and lifecycle mutations share one serialization boundary, the Chroma
+        folder's write lock (vector_indexer.write_lock), which connection resets wait for."""
         lock = getattr(self._lifecycle_manager, "_mutation_lock", None)
         return lock if lock is not None else self._own_lock
 
@@ -356,9 +357,18 @@ class MemoryIngestionService:
                                          "timestamp": base["stored_at"]})
             self._entity_service.add_entities_to_graph(cid, part, scratch)
         g, out = scratch.graph, []
+        # P2: a target the persisted graph already holds keeps its attributes there (_apply_graph never overwrites a
+        # shared target), so the receipt freezes those, not this note's extraction (another entity_type, offsets)
+        existing, _ = self._disk_graph()
         for cid in ids:
             targets = sorted(g.successors(cid))
-            nodes = [dict(g.nodes[cid], id=cid)] + [dict(g.nodes[t], id=t) for t in targets]
+            for t in targets:  # P2 r2 (Assayer M1): never freeze a damaged persisted target as the receipt
+                if t in existing and (t in ids or existing[t].get("type") != "entity"
+                                      or g.nodes[t].get("type") != "entity"
+                                      or not isinstance(existing[t].get("entity_type"), str)
+                                      or not existing[t]["entity_type"]):
+                    raise Uncertain(f"persisted graph target {t} is not a valid entity; nothing was written")
+            nodes = [dict(g.nodes[cid], id=cid)] + [dict(existing.get(t, g.nodes[t]), id=t) for t in targets]
             edges = [dict(g.edges[cid, t], source=cid, target=t) for t in targets]
             out.append(json.loads(idem_v2.canonical({"nodes": nodes, "edges": edges})))
         return out
@@ -512,13 +522,12 @@ class MemoryIngestionService:
 
     def _repair(self, store, plan, plan_bytes, found) -> None:
         """Write the proven-missing effects of an incomplete plan, in plan order, from the frozen plan and sidecar."""
-        collection = self._indexer.collection
         for info in found["chunks"]:
             chunk, state, row = info["chunk"], info["state"], info["row"]
             cid = chunk["id"]
             written = state == "active" and row is None
-            if written:
-                collection.add(ids=[cid], documents=[chunk["text"]], metadatas=[chunk["metadata"]],
+            if written:  # the indexer's handle at each write: a reset in this section reopened it (round 2, F1)
+                self._indexer.collection.add(ids=[cid], documents=[chunk["text"]], metadatas=[chunk["metadata"]],
                                embeddings=[info["values"]])
             self._idem_checkpoint("vector_write", cid)
             if info["current"] == cid and (written or row is not None):

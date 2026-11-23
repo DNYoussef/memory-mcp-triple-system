@@ -3,6 +3,7 @@ Pytest configuration and fixtures
 Shared test utilities for all test modules.
 """
 
+import gc
 import os
 import pytest
 import sys
@@ -29,6 +30,28 @@ def _isolate_data_dir():
     if not os.environ.get("MEMORY_MCP_DATA_DIR"):
         os.environ["MEMORY_MCP_DATA_DIR"] = tempfile.mkdtemp(prefix="mmcp-test-data-")
     yield
+
+
+@pytest.fixture(autouse=True)
+def _release_chroma_backends(tmp_path_factory):
+    """Stop the Chroma backends a test opened in a temporary folder (pytest's or tempfile's) when it ends.
+    Chroma flake lane: chromadb keeps one backend per folder for the life of the process (about 15 threads and
+    7 MB each, growing). Never released, a full unit run ended with 107 backends, 1595 threads and 11.2 GB private
+    memory, and one run failed with SQLite "out of memory" while opening a backend. Kept: backends made before the
+    test, outside the temp folders, or on the session's MEMORY_MCP_DATA_DIR (shared singletons may live there)."""
+    try:
+        from chromadb.api.client import SharedSystemClient
+    except ImportError:
+        yield
+        return
+    before = set(SharedSystemClient._identifier_to_system)
+    yield
+    temp = (str(tmp_path_factory.getbasetemp()), tempfile.gettempdir())
+    shared = os.environ.get("MEMORY_MCP_DATA_DIR")
+    for ident in set(SharedSystemClient._identifier_to_system) - before:
+        if ident.startswith(temp) and not (shared and ident.startswith(shared)):
+            SharedSystemClient._identifier_to_system.pop(ident).stop()
+    gc.collect()  # the stopped backends' Rust handles (threads, files) close only when collected
 
 
 @pytest.fixture(scope="session")

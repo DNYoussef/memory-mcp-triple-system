@@ -7,8 +7,8 @@ Without serialization they race (delete-after-read, double-delete, phantom
 archive entries).
 
 `guarded_mutation` decorates a manager method so it acquires the instance's
-shared `_mutation_lock` (a threading.RLock created in
-MemoryLifecycleManager.__init__) for the duration of the call. RLock is used so
+shared `_mutation_lock` (the Chroma folder's write lock, vector_indexer.write_lock,
+which connection resets also hold) for the duration of the call. RLock is used so
 that if one guarded method ever calls another on the same thread it re-enters
 rather than self-deadlocking. This module imports nothing from the memory
 package, so it is safe to import from any of the mixins without a cycle.

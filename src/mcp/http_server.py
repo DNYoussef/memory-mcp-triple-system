@@ -39,7 +39,7 @@ import uvicorn  # noqa: E402
 from loguru import logger  # noqa: E402
 
 # Import Memory MCP components
-from src.indexing.vector_indexer import VectorIndexer  # noqa: E402
+from src.indexing.vector_indexer import VectorIndexer, chroma_read  # noqa: E402
 from src.stores.durable_ack import resolve_storage  # noqa: E402
 from src.indexing.embedding_pipeline import DocumentEmbedder, EmbeddingPipeline  # noqa: E402
 from src.indexing.embedding_pipeline import get_embedder as _shared_embedder  # noqa: E402
@@ -669,9 +669,10 @@ async def raptor_cluster() -> Dict[str, Any]:
         from src.clustering.raptor_clusterer import RAPTORClusterer
 
         indexer = get_indexer()
-        collection = indexer.collection
-
-        all_data = collection.get(include=["documents", "embeddings", "metadatas"])
+        # Assayer r2: off the event loop, as the routes below; a reader-error reset may wait for a writer
+        all_data = await asyncio.to_thread(
+            chroma_read, indexer, lambda c: c.get(include=["documents", "embeddings", "metadatas"])
+        )
         if not all_data.get("documents"):
             return {"status": "no_chunks", "clusters": 0}
 

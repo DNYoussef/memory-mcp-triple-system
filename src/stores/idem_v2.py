@@ -28,6 +28,7 @@ from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
 from . import durable_ack
+from ..indexing.vector_indexer import chroma_read
 
 VERSION = 2
 STATES = ("active", "demoted", "archived", "rehydratable", "consolidated")
@@ -457,20 +458,24 @@ class IdemStore:
         return entries
 
     # ---------------------------------------------------------- vector rows (two authorities)
-    def rows(self, ids: Sequence[str], note_key: Optional[str] = None) -> Dict[str, Dict[str, Any]]:
+    def rows(self, ids: Sequence[str], note_key: Optional[str] = None,
+             vectors: bool = True) -> Dict[str, Dict[str, Any]]:
         """The present rows among ids, plus every row carrying note_key, read from BOTH authorities: Chroma's
-        API (document, metadata, embedding) and its SQL metadata segment (durable_ack.read_rows). They must agree."""
-        col, include, got = self.indexer.collection, ["documents", "metadatas", "embeddings"], {}
+        API (document, metadata, embedding) and its SQL metadata segment (durable_ack.read_rows). They must agree.
+        vectors=False reads no embedding ("embedding" is None): Chroma flake lane, a read that does not need one."""
+        got: Dict[str, Dict[str, Any]] = {}
+        include = ["documents", "metadatas", "embeddings"] if vectors else ["documents", "metadatas"]
         batches = []
         if ids:
-            batches.append(col.get(ids=list(ids), include=include))
+            batches.append(chroma_read(self.indexer, lambda c: c.get(ids=list(ids), include=include)))
         if note_key:
-            batches.append(col.get(where={"v2_note_key": note_key}, include=include))
+            batches.append(chroma_read(self.indexer, lambda c: c.get(where={"v2_note_key": note_key}, include=include)))
         for b in batches:
-            vectors = b.get("embeddings")
-            vectors = [] if vectors is None else vectors
-            for cid, text, meta, vec in zip(b["ids"], b["documents"], b["metadatas"], vectors):
-                got[cid] = {"text": text, "metadata": dict(meta or {}), "embedding": [float(x) for x in vec]}
+            embs = b.get("embeddings") if vectors else None
+            embs = [None] * len(b["ids"]) if embs is None else embs
+            for cid, text, meta, vec in zip(b["ids"], b["documents"], b["metadatas"], embs):
+                got[cid] = {"text": text, "metadata": dict(meta or {}),
+                            "embedding": None if vec is None else [float(x) for x in vec]}
         sql, stale = durable_ack.read_rows(Path(self.indexer.persist_directory) / "chroma.sqlite3",
                                            self.indexer.collection_name, sorted(set(ids) | set(got)))
         if stale:
@@ -483,8 +488,10 @@ class IdemStore:
         return got
 
     def all_rows(self) -> Dict[str, Dict[str, Any]]:
-        # ponytail: one full read; migration re-embeds every row anyway. Page it if collections outgrow RAM.
-        return self.rows(self.indexer.collection.get(include=[])["ids"])
+        """Every row's text and metadata, no embeddings: the migration re-embeds every row and never reads an old
+        vector (Chroma flake lane)."""
+        # ponytail: one full read; page it if collections outgrow RAM.
+        return self.rows(self.indexer.collection.get(include=[])["ids"], vectors=False)
 
     # ---------------------------------------------------------- sidecar refresh
     def _entries(self, plan: Dict[str, Any], markers: Dict[str, Optional[Dict[str, Any]]],
@@ -568,13 +575,14 @@ class IdemStore:
         return True
 
     def _apply(self, tx: Dict[str, Any], checkpoint: Callable[[str], None]) -> None:
-        op, col = tx["operation"], self.indexer.collection
-        for cid, row in tx["rows"].items():
+        op = tx["operation"]
+        for cid, row in tx["rows"].items():  # the indexer's handle at each write: a reset in this section reopened it
             if row is None:
-                col.delete(ids=[cid])
+                self.indexer.collection.delete(ids=[cid])
                 problem = durable_ack.absent_problem(self.indexer, [cid])
             else:
-                col.upsert(ids=[cid], documents=[row["text"]], metadatas=[row["metadata"]], embeddings=[row["embedding"]])
+                self.indexer.collection.upsert(ids=[cid], documents=[row["text"]], metadatas=[row["metadata"]],
+                                               embeddings=[row["embedding"]])
                 problem = durable_ack.rows_problem(self.indexer, [cid], [row["text"]], [row["metadata"]])[0]
             if problem:
                 raise Uncertain(problem)
@@ -609,7 +617,7 @@ class IdemStore:
             raise ValueError(f"generation {generation!r} must be 1-32 letters, digits, '_' or '-'")
         old = self.bind()
         if old is None:
-            raise Uncertain("no published generation to migrate from")
+            old = self.legacy_manifest()
         if self.journal_path.exists():  # its vectors belong to the old generation (callers settle it first)
             raise Uncertain("a lifecycle transaction is pending in the journal; settle it before migrating")
         rows, name = self.all_rows(), collection_for(generation)
@@ -624,10 +632,10 @@ class IdemStore:
         conform(spec, vectors.values())
         if old["generation"] == generation and old["spec"] != spec:
             raise Uncertain(f"generation {generation} is already published with another configuration")
-        previous = self.indexer.collection
+        previous = self.indexer.collection_name
         self.indexer.use_collection(name, metadata=dict(generation_hnsw(spec), generation=generation))
-        target = self.indexer.collection
-        self.indexer.collection, self.indexer.collection_name = previous, previous.name  # stay on the old one
+        target = self.indexer.collection  # no read runs while it is used: no reset can stop its backend
+        self.indexer.use_collection(previous)  # stay on the old one until publication
         for cid in ids:
             target.upsert(ids=[cid], documents=[rows[cid]["text"]], metadatas=[rows[cid]["metadata"]],
                           embeddings=[vectors[cid]])
@@ -638,11 +646,39 @@ class IdemStore:
         checkpoint("migration:sidecars")
         if old["generation"] != generation:
             write_atomic(self.data / "generations" / old["generation"] / "rollback.json", canonical(old).encode("ascii"))
-        self.indexer.collection, self.indexer.collection_name = target, name
+        # by name, not the target handle: a read in this thread since the upserts may have reset the connection
+        self.indexer.use_collection(name)
         self.publish(new)
         adopt(embedder)
         checkpoint("migration:published")
         return {"success": True, "generation": generation, "collection": name, "rows": len(ids), "notes": len(keys)}
+
+    def legacy_manifest(self) -> Dict[str, Any]:
+        """The source generation of a store no v2 write has published (the pre-1C worker's live store, Phase 2):
+        its one collection is g1, recorded as "undeclared" with the width of its stored vectors. It is never
+        published; a migration away from it keeps it as g1's rollback record. Rolling back means running the old
+        runtime, which reads that collection and ignores the manifest."""
+        col = self.indexer.collection
+        if col.name != DEFAULT_COLLECTION:
+            raise Uncertain(f"no published generation, and the selected collection {col.name} is not the legacy "
+                            f"{DEFAULT_COLLECTION}")
+        # P2 r2 (Assayer L3): any v2 file (plan, completion receipt, lineage marker, journal) means a damaged v2
+        # store, never a legacy one
+        if any(p.is_file() for d in ("ingestion-v2", "lifecycle-v2") for p in (self.data / d).rglob("*")):
+            raise Uncertain("plan receipts or lifecycle files exist but no generation is published; not treating "
+                            "the store as legacy")
+        # Chroma flake lane: the width is Chroma's own record, not a vector read (an embeddings read can fail with
+        # "Nothing found on disk" on chromadb 1.3.0); an empty legacy collection has width 0, as before
+        try:
+            width = durable_ack.collection_dimension(Path(self.indexer.persist_directory) / "chroma.sqlite3", col.name)
+        except ValueError as e:
+            raise Uncertain(f"legacy collection {col.name}: {e}") from None
+        if width is None:
+            if col.count():
+                raise Uncertain(f"legacy collection {col.name} has rows but no recorded vector width")
+            width = 0
+        return {"generation": "g1", "collection": col.name, "spec": embedder_spec(None, width), "sidecars": {},
+                "hashes": {}}
 
     def _migrated_sidecars(self, m: Dict[str, Any], keys: Sequence[str], rows: Dict[str, Dict[str, Any]],
                            vectors: Dict[str, List[float]]) -> None:

@@ -13,7 +13,7 @@ from loguru import logger
 
 from ._mutation_lock import guarded_mutation
 from ..stores import durable_ack, idem_v2
-from ..indexing.vector_indexer import VectorIndexer
+from ..indexing.vector_indexer import VectorIndexer, chroma_read
 from ..indexing.embedding_pipeline import CONSOLIDATION_THRESHOLD
 
 
@@ -59,15 +59,12 @@ class ConsolidationMixin:
         return consolidated_count
 
     def _get_active_chunks(self) -> Optional[Dict]:
-        """Get all active chunks with embeddings."""
-        try:
-            active_chunks = self.vector_indexer.collection.get(
-                where={"stage": "active"},
-                include=["documents", "embeddings", "metadatas"],
-            )
-        except Exception as e:
-            logger.error(f"Failed to query active chunks: {e}")
-            return None
+        """Get all active chunks with embeddings. A failed read raises (Chroma flake lane: it used to be logged and
+        reported as "0 consolidated", hiding chromadb's "Nothing found on disk" reader error)."""
+        active_chunks = chroma_read(self.vector_indexer, lambda c: c.get(
+            where={"stage": "active"},
+            include=["documents", "embeddings", "metadatas"],
+        ))
 
         chunk_ids = active_chunks.get("ids", [])
         if len(chunk_ids) < 2:
