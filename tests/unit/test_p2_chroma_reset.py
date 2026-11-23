@@ -25,11 +25,13 @@ MARK = "CHROMA-READER-BROKEN"
 @pytest.fixture
 def broken(monkeypatch):
     """broken.backends: Chroma backends (a client's _server, a collection's _client) whose vector reads fail; broken.always: every
-    backend fails; broken.error: the exception raised (Chroma's reader error unless a test changes it)."""
-    state = type("Broken", (), {"backends": [], "always": False, "error": None, "reads": 0})()
+    backend fails; broken.error: the exception raised (Chroma's reader error unless a test changes it); broken.seen:
+    the backend of every vector read, in order."""
+    state = type("Broken", (), {"backends": [], "always": False, "error": None, "reads": 0, "seen": []})()
     real_get, real_query = Collection.get, Collection.query
 
     def failing(col):
+        state.seen.append(col._client)
         return state.always or any(col._client is b for b in state.backends)
 
     def get(self, *args, **kw):
@@ -77,12 +79,13 @@ def test_after_an_uncertain_answer_the_next_call_opens_its_own_fresh_connection(
     assert svc.ingest(NOTES[0], dict(META))["status"] == "stored"
     broken.always = True
     assert svc.ingest(NOTES[0], dict(META))["status"] == "uncertain"
-    broken.always = False
-    left = svc._indexer.client
-    broken.backends.append(left._server)  # the backend the failed call left behind is still broken
+    failed, broken.always = list(broken.seen), False
+    broken.backends.extend(failed)  # the backends the failed call read through stay broken, as measured
     again = svc.ingest(NOTES[0], dict(META))
     assert again["success"] and again["status"] == "already_stored", again
-    assert svc._indexer.client is not left  # this call reset the connection itself
+    # round 2 (Keel F2): the next call's FIRST vector read is already on a backend none of the failed reads used
+    first = broken.seen[len(failed)]
+    assert all(first is not b for b in failed), "NEXT-CALL-STARTED-ON-A-FAILED-BACKEND"
 
 
 def test_any_other_error_is_never_retried(make, env, broken):

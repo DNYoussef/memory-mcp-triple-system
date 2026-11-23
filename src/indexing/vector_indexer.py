@@ -94,7 +94,8 @@ except ImportError:
 # Uncertain and the next call reads on a fresh connection, no restart). chromadb 1.3.0 intermittently raises this
 # InternalError on a read of stored vectors; the files on disk are complete, and the error stays for the life of the
 # backend that raised it, while a NEW backend on the same folder reads the data (laneC PHASE2-REPORT, "Chroma flake
-# lane"). So: discard the backend, reopen, retry the READ once; if that fails too, raise a marked error.
+# lane"). So: discard the backend, reopen, retry the READ once; if that fails too, release that backend as well and
+# raise a marked error.
 READER_MARK = "CHROMA-READER-BROKEN"
 _READER_ERROR = ("Error creating hnsw segment reader", "Nothing found on disk")
 T = TypeVar("T")
@@ -136,7 +137,7 @@ def write_lock(indexer: Any) -> "threading.RLock":
 
 class ChromaReaderBroken(RuntimeError):
     """Chroma's reader error survived a fresh connection. The message starts with READER_MARK, so the caller's
-    Uncertain reply carries it; restarting the worker is the remaining remedy."""
+    Uncertain reply carries it. Both failed backends are released; the next read opens a fresh one."""
 
 
 def is_reader_error(e: BaseException) -> bool:
@@ -312,7 +313,8 @@ class VectorIndexer:
 
     def read(self, fn: Callable[[Any], T]) -> T:
         """Run fn(collection), which must only READ. On exactly Chroma's reader error: reset this folder's connection
-        and run fn once more; if that fails with the reader error again, raise ChromaReaderBroken (READER_MARK). Any
+        and run fn once more; if that fails with the reader error again, reset once more (the failed backend is
+        released, the next call starts on a fresh one) and raise ChromaReaderBroken (READER_MARK). Any
         other error passes unchanged and nothing is retried, unless a reset by another thread stopped the backend under
         this read (then it is read once more on the live one). Callers that mutate hold write_lock around it; a reset
         waits for writers in other threads."""
@@ -327,13 +329,19 @@ class VectorIndexer:
             logger.warning(f"Chroma read on {self.collection_name} failed on a broken or replaced backend; resetting "
                            f"the connection once: {e}")
         self.reset_connection(failed=col._client)
+        col = self.collection
         try:
-            return fn(self.collection)
+            return fn(col)
         except Exception as e:
-            if is_reader_error(e):
-                raise ChromaReaderBroken(f"{READER_MARK}: Chroma's reader failed again on a fresh connection; the "
-                                         f"worker needs a restart ({e})") from e
-            raise
+            if not is_reader_error(e):
+                raise
+            error = e
+        try:  # David 2026-11-22 19:00: no restart; the next call reads on a fresh backend, never on this one
+            self.reset_connection(failed=col._client)
+        except Exception as e:  # this call is Uncertain anyway; the next read reopens a stale indexer itself
+            logger.error(f"Chroma backend could not be reopened after a failed read: {e}")
+        raise ChromaReaderBroken(f"{READER_MARK}: Chroma's reader failed again on a fresh connection; that backend "
+                                 f"is released and the next call opens another ({error})") from error
 
     def _replaced(self, col: Any) -> bool:
         """col is a Chroma collection whose backend is no longer the folder's live one (a reset stopped it)."""

@@ -191,3 +191,18 @@ def test_an_indexer_joins_its_folder_only_once_its_collection_is_bound(env, monk
     assert not errors, errors
     assert late.collection._client is first.collection._client is first.client._server
     assert late.collection.name == "r2_late" and hasattr(late.client._server, "bindings")
+
+
+# ---------------------------------------------------------------- F2: the failed backend is released
+
+def test_after_a_failed_fresh_read_the_failed_backends_are_released(make, env, broken):
+    svc = make()
+    assert svc.ingest(NOTES[0], dict(META))["status"] == "stored"
+    broken.always = True
+    reply = svc.ingest(NOTES[0], dict(META))
+    assert reply["status"] == "uncertain" and "CHROMA-READER-BROKEN" in reply["error"], reply
+    assert "restart" not in reply["error"], reply
+    failed = list(broken.seen)
+    assert len({id(b) for b in failed}) == 2
+    assert not any(hasattr(b, "bindings") for b in failed), "FAILED-BACKEND-KEPT"
+    assert all(svc._indexer.client._server is not b for b in failed)
