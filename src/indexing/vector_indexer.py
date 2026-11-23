@@ -99,6 +99,7 @@ except ImportError:
 READER_MARK = "CHROMA-READER-BROKEN"
 AFTER_RESET = "chroma_after_reset"  # set on an error a read raised after its reset: db_retry never replays it
 _READER_ERROR = ("Error creating hnsw segment reader", "Nothing found on disk")
+_LOCK_ERROR = ("database is locked", "database table is locked")  # SQLite's busy/locked errors, as db_retry expects
 T = TypeVar("T")
 
 
@@ -164,16 +165,23 @@ def _writes(method):
     return wrapper
 
 
+def is_lock_error(e: BaseException) -> bool:
+    """SQLite's "database is locked" (or "database table is locked"), raised directly or through Chroma."""
+    return any(part in str(e) for part in _LOCK_ERROR)
+
+
 # Retry decorator for database operations that may encounter locks
 def db_retry(func):
-    """Decorator to retry database operations on lock errors."""
+    """Decorator to retry database operations on lock errors, and on nothing else."""
     return retry(
         stop=stop_after_attempt(3),
         wait=wait_exponential(multiplier=0.1, max=2),
-        # K5: an unverified write is reported, never replayed; 1A: a contract refusal is final
-        # Chroma reset r2 (Keel F3): a read that already went through a reset (VectorIndexer.read) is never replayed
+        # Chroma reset r3 (Keel R2-F1): only the lock errors this was written for; VectorIndexer.read is the one
+        # retry authority for every other read failure. K5: an unverified write is reported, never replayed;
+        # 1A: a contract refusal is final; Keel r1 F3: a read that already went through a reset is never replayed.
         retry=retry_if_exception(
-            lambda e: not isinstance(e, (durable_ack.Unverified, EmbeddingContractError, ChromaReaderBroken))
+            lambda e: is_lock_error(e)
+            and not isinstance(e, (durable_ack.Unverified, EmbeddingContractError, ChromaReaderBroken))
             and not getattr(e, AFTER_RESET, False)
         ),
         before_sleep=before_sleep_log(logger, "WARNING"),
@@ -945,8 +953,7 @@ class VectorIndexer:
 
         return formatted_results
 
-    @db_retry
-    def search(
+    def search(  # no db_retry here: search_similar's own covers it (stacked, a lock error ran nine times)
         self,
         query_embedding: List[float],
         top_k: int = 5,
