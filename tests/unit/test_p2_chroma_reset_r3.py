@@ -7,7 +7,9 @@ so that call still has its one read retry, and when the reopen fails again the c
 reading and the pending journal is untouched; /tools/raptor_cluster reads Chroma off the event loop.
 Each test was run RED on 3593286 first (laneC/work/chroma-r3/). Fixture embedders only; nothing is loaded.
 """
+import asyncio
 import sqlite3
+import threading
 
 import pytest
 from chromadb.api.models.Collection import Collection
@@ -189,3 +191,20 @@ def test_refresh_left_stale_keeps_the_journal_until_a_call_reopens_and_settles(m
     assert not journal.exists()
     again = svc.ingest(NOTES[0], dict(META))
     assert again["success"] and again["status"] == "already_stored", again
+
+
+# ---------------------------------------------------------------- Assayer r2 finding 2: off the event loop
+
+def test_raptor_cluster_reads_chroma_off_the_event_loop(monkeypatch):
+    import src.mcp.http_server as hs
+
+    threads = []
+
+    def chroma_read(indexer, fn):
+        threads.append(threading.get_ident())
+        return {"documents": []}
+
+    monkeypatch.setattr(hs, "get_indexer", lambda: object())
+    monkeypatch.setattr(hs, "chroma_read", chroma_read)
+    assert asyncio.run(hs.raptor_cluster()) == {"status": "no_chunks", "clusters": 0}
+    assert threads and threads[0] != threading.get_ident(), "CHROMA-READ-ON-EVENT-LOOP"

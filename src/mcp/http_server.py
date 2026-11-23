@@ -669,7 +669,10 @@ async def raptor_cluster() -> Dict[str, Any]:
         from src.clustering.raptor_clusterer import RAPTORClusterer
 
         indexer = get_indexer()
-        all_data = chroma_read(indexer, lambda c: c.get(include=["documents", "embeddings", "metadatas"]))
+        # Assayer r2: off the event loop, as the routes below; a reader-error reset may wait for a writer
+        all_data = await asyncio.to_thread(
+            chroma_read, indexer, lambda c: c.get(include=["documents", "embeddings", "metadatas"])
+        )
         if not all_data.get("documents"):
             return {"status": "no_chunks", "clusters": 0}
 
