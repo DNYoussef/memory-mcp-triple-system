@@ -154,6 +154,12 @@ def chroma_read(indexer: Any, fn: Callable[[Any], T]) -> T:
     return fn(indexer.collection)
 
 
+def reopen_if_stale(indexer: Any) -> None:
+    """VectorIndexer.reopen_if_stale when indexer is one (a test double has no backend to reopen)."""
+    if isinstance(indexer, VectorIndexer):
+        indexer.reopen_if_stale()
+
+
 def _writes(method):
     """Run an indexer write inside its folder's write boundary (write_lock): no reset stops the backend under it."""
 
@@ -329,9 +335,11 @@ class VectorIndexer:
         other error passes unchanged and nothing is retried, unless a reset by another thread stopped the backend under
         this read (then it is read once more on the live one). Every error raised once a reset has begun carries
         AFTER_RESET, so db_retry never replays this read. Callers that mutate hold write_lock around it; a reset waits
-        for writers in other threads."""
+        for writers in other threads. An indexer a failed reopen left on a stopped backend is reopened first, so the
+        read retry is never spent on that backend (Keel r2 F2)."""
         if self.client is None:
             return fn(self.collection)
+        self.reopen_if_stale()
         col = self.collection
         try:
             return fn(col)
@@ -355,6 +363,21 @@ class VectorIndexer:
             logger.error(f"Chroma backend could not be reopened after a failed read: {e}")
         raise ChromaReaderBroken(f"{READER_MARK}: Chroma's reader failed again on a fresh connection; that backend "
                                  f"is released and the next call opens another ({error})") from error
+
+    def reopen_if_stale(self) -> None:
+        """A reset whose reopen failed (read() after a second reader error) left this indexer on a stopped backend:
+        reopen it, under the same locks as a reset, before anything uses it again. When it still cannot be reopened,
+        raise ChromaReaderBroken (READER_MARK): the call is Uncertain and nothing is read or written; the next call
+        tries again."""
+        if self.client is None or not self._replaced(self.collection):
+            return
+        try:
+            self.reset_connection(failed=self.collection._client)  # the folder moved past it: nothing is stopped
+        except Exception as e:
+            if self._replaced(self.collection):
+                raise ChromaReaderBroken(f"{READER_MARK}: Chroma could not be reopened after an earlier failed read; "
+                                         f"nothing was read, the next call tries again ({e})") from e
+            logger.error(f"Chroma reopen of another indexer on this folder failed: {e}")
 
     def _replaced(self, col: Any) -> bool:
         """col is a Chroma collection whose backend is no longer the folder's live one (a reset stopped it)."""

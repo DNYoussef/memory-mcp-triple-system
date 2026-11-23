@@ -13,8 +13,9 @@ import pytest
 from chromadb.api.models.Collection import Collection
 from chromadb.errors import InternalError
 
-from src.indexing.vector_indexer import READER_MARK, ChromaReaderBroken, db_retry
-from tests.unit.test_1c_r2 import env, make  # noqa: F401  (env and make are fixtures)
+from src.indexing.vector_indexer import READER_MARK, ChromaReaderBroken, VectorIndexer, db_retry
+from tests.unit.test_1c_r2 import META, NOTES, env, make  # noqa: F401  (env and make are fixtures)
+from tests.unit.test_p2_chroma_reset import broken  # noqa: F401  (fixture)
 
 FLAKE = "Error creating hnsw segment reader: Nothing found on disk"
 
@@ -87,3 +88,104 @@ def test_a_lock_error_on_a_search_is_retried_by_one_decorator_only(make, monkeyp
     with pytest.raises(InternalError, match="database is locked"):
         ix.search([1.0, 0.0], top_k=1)
     assert len(calls) == 3, f"STACKED-RETRY: {len(calls)} attempts"
+
+
+# ---------------------------------------------------------------- R2-F2: a stale indexer is reopened first
+
+@pytest.fixture
+def opens(monkeypatch):
+    """opens.fail: the numbers (1-based) of reset_connection calls in which every reopen (_open) raises OSError;
+    opens.count: reset_connection calls so far."""
+    state = type("Opens", (), {"fail": set(), "count": 0, "failing": False})()
+    real_reset, real_open = VectorIndexer.reset_connection, VectorIndexer._open
+
+    def reset_connection(self, *args, **kw):
+        state.count += 1
+        state.failing = state.count in state.fail
+        try:
+            return real_reset(self, *args, **kw)
+        finally:
+            state.failing = False
+
+    def _open(self):
+        if state.failing:
+            raise OSError(f"planted reopen failure in reset {state.count}")
+        return real_open(self)
+
+    monkeypatch.setattr(VectorIndexer, "reset_connection", reset_connection)
+    monkeypatch.setattr(VectorIndexer, "_open", _open)
+    return state
+
+
+def leave_stale(ix, opens):
+    """A read whose retry fails too, and whose terminal reopen fails: ix is left on a stopped backend."""
+    opens.fail = {opens.count + 2}
+
+    def reader_error(col):
+        raise InternalError(FLAKE)
+
+    with pytest.raises(ChromaReaderBroken, match=READER_MARK):
+        ix.read(reader_error)
+    assert ix._replaced(ix.collection), "setup: the indexer is not stale"
+
+
+def test_after_a_failed_terminal_reopen_the_next_read_has_its_full_retry(make, opens):
+    ix = make()._indexer
+    leave_stale(ix, opens)
+    seen, stale = [], []
+
+    def next_read(col):
+        seen.append(col._client)
+        stale.append(ix._replaced(col))
+        if len(seen) == 1:
+            raise InternalError(FLAKE)
+        return col.get(include=["embeddings"])
+
+    assert ix.read(next_read)["ids"] == []
+    assert stale[0] is False, "NEXT-CALL-TOUCHED-STOPPED-BACKEND"
+    assert stale == [False, False] and seen[0] is not seen[1], f"NEXT-CALL-LOST-READ-RETRY: {len(seen)} attempts"
+
+
+def test_a_stale_indexer_whose_reopen_fails_again_is_uncertain_without_reading(make, opens):
+    ix = make()._indexer
+    leave_stale(ix, opens)
+    opens.fail = {opens.count + 1}
+    seen = []
+
+    def next_read(col):
+        seen.append(col._client)
+        return col.get(include=["embeddings"])
+
+    with pytest.raises(ChromaReaderBroken, match=READER_MARK):
+        ix.read(next_read)
+    assert seen == [], "READ-ON-A-STOPPED-BACKEND"
+    assert ix.read(next_read)["ids"] == [] and len(seen) == 1  # the call after that opens its own backend
+    assert not ix._replaced(ix.collection)
+
+
+def test_refresh_left_stale_keeps_the_journal_until_a_call_reopens_and_settles(make, env, broken, opens, monkeypatch):
+    from src.stores import idem_v2
+
+    svc = make()
+    assert svc.ingest(NOTES[0], dict(META))["status"] == "stored"
+    life, journal, real = svc._lifecycle_manager, env / "lifecycle-v2" / "pending.json", idem_v2.IdemStore.refresh
+
+    def refresh(self, *args, **kw):  # journal on disk; every vector read fails and the terminal reopen fails
+        broken.always = True
+        opens.fail = {opens.count + 2}
+        return real(self, *args, **kw)
+
+    monkeypatch.setattr(idem_v2.IdemStore, "refresh", refresh)
+    with pytest.raises(RuntimeError, match=READER_MARK):
+        life.demote_stale_chunks(-1)
+    assert journal.exists()
+    monkeypatch.setattr(idem_v2.IdemStore, "refresh", real)
+    broken.always = False
+    opens.fail = {opens.count + 1}  # the next call's reopen fails too: Uncertain, journal untouched
+    with pytest.raises(RuntimeError, match=READER_MARK):
+        life.demote_stale_chunks(-1)
+    assert journal.exists()
+    life.demote_stale_chunks(-1)  # this call reopens, settles the journal first
+    assert not journal.exists()
+    again = svc.ingest(NOTES[0], dict(META))
+    assert again["success"] and again["status"] == "already_stored", again

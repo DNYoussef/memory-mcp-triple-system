@@ -27,7 +27,7 @@ from .consolidation import ConsolidationMixin
 from ._mutation_lock import guarded_mutation
 from ..stores import durable_ack, idem_v2
 from ..indexing.embedding_pipeline import DOCUMENT
-from ..indexing.vector_indexer import write_lock
+from ..indexing.vector_indexer import reopen_if_stale, write_lock
 
 # Archival keeps ONLY the summary (the chunk is deleted from the vector store),
 # so this budget is the bound on irreversible loss. A document within budget is
@@ -109,6 +109,9 @@ class MemoryLifecycleManager(StageTransitionsMixin, ConsolidationMixin):
     def _settle_journal(self) -> None:
         """Finish a v2 lifecycle transaction an earlier call or process left in the redo journal. Raises when it
         cannot be finished (unreadable, or written for another generation): the caller must not proceed."""
+        # Keel r2 F2: every guarded mutation settles first, so none writes through a handle a failed reopen left
+        # on a stopped backend; still unopenable, it is refused with READER_MARK and the journal stays.
+        reopen_if_stale(self.vector_indexer)
         if self._idem is None:
             return
         self._idem.bind()
