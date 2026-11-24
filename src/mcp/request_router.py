@@ -544,8 +544,9 @@ def _task_recall(arguments: Dict[str, Any], tool: "NexusSearchTool") -> Dict[str
     max_hops, limit = arguments.get("max_hops", 1), arguments.get("limit", 10)
     if bead is None:
         return _text_result("invalid task recall: project and max_hops need bead (a task id)", True)
-    if getattr(tool, "hipporag_service", None) is None:
-        return _text_result("Task recall unavailable: HippoRAG service not initialized", True)
+    fault = _graph_load_error(tool)  # K8: a faulted graph is named, not hidden behind a missing service
+    if fault or getattr(tool, "hipporag_service", None) is None:
+        return _text_result(f"Task recall unavailable: {fault or 'HippoRAG service not initialized'}", True)
     try:
         got = tool.hipporag_service.retrieve_from_task(
             bead, tool.vector_search_tool.indexer, project=project, max_hops=max_hops, top_k=limit

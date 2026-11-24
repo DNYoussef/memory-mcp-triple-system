@@ -75,6 +75,9 @@ def test_graph_load_fault_at_boot_refuses_the_store_until_restart(env):
     assert list(env.rglob("*.plan.json")) == []  # no plan frozen without its graph effects
     assert "Graph load failed" in request_router.handle_lifecycle_status({}, tool)["content"][0]["text"]
     assert tool.entity_service is not None  # a graph load fault is not an entity extractor failure
+    for args in ({"query": "Alice"}, {"query": "Alice", "bead": "lane-k8"}):  # graph retrieval names the fault
+        recall = request_router.handle_hipporag_retrieve(args, tool)
+        assert recall["isError"] is True and "Graph load failed" in recall["content"][0]["text"], recall
 
     graph.write_bytes(good)
     tool = boot()  # restart
