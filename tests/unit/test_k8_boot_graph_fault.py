@@ -1,9 +1,10 @@
 """K8 at boot: a graph.json that fails to load when the stdio worker starts must not switch graph features off.
 
-The real wiring (NexusSearchTool) boots on a temp data dir with graph.json truncated. A store is refused with the
-graph load fault named, graph.json stays byte-identical and no plan is frozen; after a valid graph.json is restored
-and the worker restarts, the same store succeeds with its graph effects. A fixture embedder and a stub entity
-extractor stand in for the models; nothing is loaded.
+The real wiring (NexusSearchTool) boots on a temp data dir with a faulted graph.json. A store is refused with the
+graph load fault named before anything is written (graph.json unchanged, no plan, no vector row), whether or not the
+entity extractor could start; after a valid graph.json is restored and the worker restarts, the same store succeeds
+with its graph effects and HippoRAG task recall works. A fixture embedder and a stub entity extractor stand in for
+the models; nothing is loaded.
 """
 import json
 
@@ -34,6 +35,10 @@ class Entities:
         return {"entities_added": 1, "relationships_created": 1, "entity_types": ["PERSON"]}
 
 
+def no_entities():
+    raise RuntimeError("unit: entity extractor unavailable")
+
+
 @pytest.fixture
 def env(tmp_path, monkeypatch):
     monkeypatch.setenv("MEMORY_MCP_DATA_DIR", str(tmp_path))
@@ -43,6 +48,13 @@ def env(tmp_path, monkeypatch):
     monkeypatch.setattr(ep, "DocumentEmbedder", Embedder)  # the router's ingestion wiring gets the fixture
     monkeypatch.setattr(service_wiring, "EntityService", Entities)
     return tmp_path
+
+
+def seed_graph(env):
+    seed = GraphService(str(env))
+    seed.add_chunk_node("seed", {"text": "seed", "file_path": "/seed.md", "timestamp": "2026-01-01T00:00:00"})
+    assert seed.save_graph(force=True)
+    return env / "graph.json"
 
 
 def boot():
@@ -57,22 +69,28 @@ def store(tool):
     return request_router.handle_memory_store({"text": TEXT, "metadata": dict(META)}, tool)
 
 
+def rows(tool):
+    return tool.vector_search_tool.indexer.collection.count()
+
+
+def assert_refused(tool, env, graph, before):
+    reply = store(tool)
+    text = reply["content"][0]["text"]
+    assert reply["isError"] is True, reply
+    assert "Stored memory" not in text and "graph.json unreadable" in text and "Graph load failed" in text, text
+    assert (graph.read_bytes() if graph.exists() else None) == before
+    assert list(env.rglob("*.plan.json")) == []  # no plan frozen without its graph effects
+    assert rows(tool) == 0  # and no vector row written for a refused store
+
+
 def test_graph_load_fault_at_boot_refuses_the_store_until_restart(env):
-    seed = GraphService(str(env))
-    seed.add_chunk_node("seed", {"text": "seed", "file_path": "/seed.md", "timestamp": "2026-01-01T00:00:00"})
-    assert seed.save_graph(force=True)
-    graph = env / "graph.json"
+    graph = seed_graph(env)
     good = graph.read_bytes()
     graph.write_bytes(good[: len(good) // 2])
     bad = graph.read_bytes()
 
     tool = boot()
-    reply = store(tool)
-    text = reply["content"][0]["text"]
-    assert reply["isError"] is True, reply
-    assert "Stored memory" not in text and "graph.json unreadable" in text, text  # the fault, named
-    assert graph.read_bytes() == bad
-    assert list(env.rglob("*.plan.json")) == []  # no plan frozen without its graph effects
+    assert_refused(tool, env, graph, bad)
     assert "Graph load failed" in request_router.handle_lifecycle_status({}, tool)["content"][0]["text"]
     assert tool.entity_service is not None  # a graph load fault is not an entity extractor failure
     for args in ({"query": "Alice"}, {"query": "Alice", "bead": "lane-k8"}):  # graph retrieval names the fault
@@ -87,3 +105,34 @@ def test_graph_load_fault_at_boot_refuses_the_store_until_restart(env):
     ids = line[len("Chunks: "):].split(", ")
     nodes = {n["id"] for n in json.loads(graph.read_bytes())["nodes"]}
     assert {"seed", "entity:k8", *ids} <= nodes
+
+
+# A graph.json that NetworkX rejects although it is valid JSON (3.5 reads "links", not "edges").
+NX_REJECTS = b'{"directed": true, "multigraph": false, "graph": {}, "nodes": [{"id": "seed"}], "edges": []}'
+
+
+@pytest.mark.parametrize("entities", ["available", "unavailable"])
+@pytest.mark.parametrize("shape", ["truncated", "nx-rejects", "removed-after-boot"])
+def test_every_graph_fault_shape_refuses_the_store_before_any_write(env, monkeypatch, shape, entities):
+    if entities == "unavailable":
+        monkeypatch.setattr(service_wiring, "EntityService", no_entities)
+    graph = seed_graph(env)
+    good = graph.read_bytes()
+    graph.write_bytes(NX_REJECTS if shape == "nx-rejects" else good[: len(good) // 2])
+    tool = boot()
+    assert (tool.entity_service is None) == (entities == "unavailable")
+    if shape == "removed-after-boot":
+        graph.unlink()
+    assert_refused(tool, env, graph, graph.read_bytes() if graph.exists() else None)
+
+
+def test_healthy_graph_without_entity_extraction_stores_vector_only(env, monkeypatch):
+    monkeypatch.setattr(service_wiring, "EntityService", no_entities)
+    graph = seed_graph(env)
+    good = graph.read_bytes()
+    tool = boot()
+    assert tool.entity_service is None
+    reply = store(tool)
+    assert reply["isError"] is False and reply["content"][0]["text"].startswith("Stored memory: "), reply
+    assert rows(tool) == 1 and len(list(env.rglob("*.plan.json"))) == 1
+    assert graph.read_bytes() == good  # no graph effects without an extractor

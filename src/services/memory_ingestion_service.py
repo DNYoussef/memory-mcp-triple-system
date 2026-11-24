@@ -347,6 +347,9 @@ class MemoryIngestionService:
     def _plan_graph(self, store, ids: List[str], parts: List[str], base: Dict[str, Any]) -> List[Dict[str, Any]]:
         """Each chunk's graph effects, extracted into a scratch graph that is never saved. Target attributes are
         read after the whole note, so applying the chunks in order ends in exactly the planned graph."""
+        # K8: the persisted graph is checked before the entity extractor is, so a faulted graph refuses the store
+        # before anything is written even when extraction is unavailable (a healthy graph then stores vector-only)
+        existing, _ = self._disk_graph()
         if not self._graph_enabled():
             return [{"nodes": [], "edges": []} for _ in ids]
         from .graph_service import GraphService
@@ -359,7 +362,6 @@ class MemoryIngestionService:
         g, out = scratch.graph, []
         # P2: a target the persisted graph already holds keeps its attributes there (_apply_graph never overwrites a
         # shared target), so the receipt freezes those, not this note's extraction (another entity_type, offsets)
-        existing, _ = self._disk_graph()
         for cid in ids:
             targets = sorted(g.successors(cid))
             for t in targets:  # P2 r2 (Assayer M1): never freeze a damaged persisted target as the receipt
@@ -482,10 +484,16 @@ class MemoryIngestionService:
             raise Uncertain(f"graph edges of {cid} differ from its receipt")
 
     def _disk_graph(self) -> Tuple[Dict[str, Any], Dict[Tuple[str, str], Any]]:
-        """graph.json as persisted (the authority), not the in-memory graph."""
-        if not self._graph_enabled():
+        """graph.json as persisted (the authority), not the in-memory graph. K8: a graph that failed to load (any
+        shape: unparseable, rejected by NetworkX, or removed after the fault) is refused, entity extractor or not."""
+        data_dir = getattr(self._graph_service, "data_dir", None)
+        if not isinstance(data_dir, (str, Path)):
             return {}, {}
-        path = Path(self._graph_service.data_dir) / "graph.json"
+        try:
+            self._graph_service.ensure_loaded()
+        except RuntimeError as e:
+            raise Uncertain(f"graph.json unreadable: {e}") from None
+        path = Path(data_dir) / "graph.json"
         if not path.exists():
             return {}, {}
         try:
