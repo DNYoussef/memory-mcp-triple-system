@@ -96,15 +96,27 @@ def test_graph_load_fault_at_boot_refuses_the_store_until_restart(env):
     for args in ({"query": "Alice"}, {"query": "Alice", "bead": "lane-k8"}):  # graph retrieval names the fault
         recall = request_router.handle_hipporag_retrieve(args, tool)
         assert recall["isError"] is True and "Graph load failed" in recall["content"][0]["text"], recall
+    tool.vector_search_tool.execute = lambda *a, **k: []  # no embedding: only the fault notice is under test
+    for handler in (request_router.handle_unified_search, request_router.handle_vector_search):
+        for detail in ("full", "compact"):
+            got = handler({"query": "Alice", "detail": detail}, tool)
+            assert "Graph load failed" in json.dumps(got), (handler.__name__, detail, got)
 
     graph.write_bytes(good)
     tool = boot()  # restart
+    assert tool.hipporag_service is not None, "HippoRAG still unavailable after repair and restart"
     reply = store(tool)
     assert reply["isError"] is False, reply
     (line,) = [ln for ln in reply["content"][0]["text"].splitlines() if ln.startswith("Chunks: ")]
     ids = line[len("Chunks: "):].split(", ")
-    nodes = {n["id"] for n in json.loads(graph.read_bytes())["nodes"]}
+    data = json.loads(graph.read_bytes())
+    nodes = {n["id"] for n in data["nodes"]}
+    edges = {(e["source"], e["target"]) for e in data.get("links", data.get("edges", []))}
     assert {"seed", "entity:k8", *ids} <= nodes
+    assert {(cid, "entity:k8") for cid in ids} <= edges  # the mention edges, not only the nodes
+    recall = request_router.handle_hipporag_retrieve({"query": "Alice", "bead": "lane-k8"}, tool)
+    text = "".join(c["text"] for c in recall["content"])
+    assert recall["isError"] is False and "[task]" in text and TEXT[:30] in text and "DEGRADED" not in text, recall
 
 
 # A graph.json that NetworkX rejects although it is valid JSON (3.5 reads "links", not "edges").
