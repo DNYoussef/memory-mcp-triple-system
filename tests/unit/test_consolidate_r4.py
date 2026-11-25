@@ -115,6 +115,31 @@ def test_compound_retrieval_uses_one_generation(tmp_path, monkeypatch, method, s
     assert "acme_corps" not in svc.graph or not swap  # the swap really happened
 
 
+@pytest.mark.parametrize("method", ["retrieve", "retrieve_multi_hop"])
+def test_seed_matching_and_formatting_read_the_request_graph(tmp_path, monkeypatch, method):
+    """A graph published before seed matching (consolidation) or before formatting (a reload) is not read by the
+    request that began before it: the seed still matches and the chunk text is the request graph's."""
+    svc, rag = _rag(tmp_path)
+    extract = rag.entity_service.extract_entities
+
+    def extract_then_consolidate(*args, **kwargs):
+        assert svc.consolidate_entities(EntityConsolidator(.85))["saved"]
+        return extract(*args, **kwargs)
+    monkeypatch.setattr(rag.entity_service, "extract_entities", extract_then_consolidate)
+    rank = rag.graph_query_engine.rank_chunks_by_ppr
+
+    def rank_then_reload(*args, **kwargs):
+        ranked = rank(*args, **kwargs)
+        reloaded = svc.graph.copy()
+        reloaded.nodes["legacy_memory"]["metadata"] = {"text": "RELOADED"}
+        svc._adopt(reloaded)
+        return ranked
+    monkeypatch.setattr(rag.graph_query_engine, "rank_chunks_by_ppr", rank_then_reload)
+    texts = {r.chunk_id: r.text for r in getattr(rag, method)("acme_corps")}
+    assert texts.get("legacy_memory") == "acme evidence", "REQUEST_READ_A_LATER_GRAPH %r" % texts
+    assert svc.graph.nodes["legacy_memory"]["metadata"]["text"] == "RELOADED"  # both publications really happened
+
+
 def test_the_next_request_reads_the_merged_graph(tmp_path):
     svc, rag = _rag(tmp_path)
     assert svc.consolidate_entities(EntityConsolidator(.85))["saved"]
