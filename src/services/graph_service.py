@@ -275,28 +275,36 @@ class GraphService:
 
     def consolidate_entities(self, consolidator: Any) -> Dict[str, Any]:
         """Merge duplicate entities (consolidator.consolidate_all) and save graph.json. The caller holds the data
-        folder's write lock. Refused (RuntimeError, nothing merged) when the graph failed to load. When the save
-        fails the in-memory graph is put back as it was and RuntimeError is raised: the merges are never kept
-        unsaved, where the next save of any other change would write them."""
+        folder's write lock. Refused (RuntimeError, nothing merged) when the graph failed to load. The merge and the
+        save run on a working copy; only a saved copy is swapped in as the live graph. Any exception before that
+        (in a merge, in the save) leaves the live graph, its attributes, its dirty flag and graph.json as they were,
+        and readers never see unsaved merges."""
         self.ensure_loaded()
-        before = self.graph.copy()
-        result = consolidator.consolidate_all(self.graph)
-        result.update(nodes_before=before.number_of_nodes(), nodes_after=self.graph.number_of_nodes(),
-                      edges_before=before.number_of_edges(), edges_after=self.graph.number_of_edges(), saved=False)
+        live = self.graph
+        work = live.copy()  # node and edge attribute dicts are copied; the merge never mutates nested values
+        result = consolidator.consolidate_all(work)
+        result.update(nodes_before=live.number_of_nodes(), nodes_after=work.number_of_nodes(),
+                      edges_before=live.number_of_edges(), edges_after=work.number_of_edges(), saved=False)
         if not result["entities_merged"]:
             return result
-        self._persistence.mark_dirty()
         try:
-            saved, why = self.save_graph(), "save returned False"
+            saved, why = self._persistence.save(force=True, graph=work), "save returned False"
         except Exception as e:
             saved, why = False, str(e)
         if not saved:
-            self.graph.clear()  # in place: every component and caller holds this object
-            self.graph.update(before)
-            raise RuntimeError(f"graph save failed ({why}); the {result['entities_merged']} entity merges were taken "
-                               f"back (the graph stays marked changed, so the next save writes it as it was)")
+            raise RuntimeError(f"graph save failed ({why}); none of the {result['entities_merged']} entity merges "
+                               f"was kept, the graph is as it was")
+        self._adopt(work)
         result["saved"] = True
         return result
+
+    def _adopt(self, graph: nx.DiGraph) -> None:
+        """Make graph the live graph. The save above already wrote it, so the persistence object (its lock, its
+        clean flag) is kept and only pointed at it. Readers holding the old object keep a consistent old graph."""
+        managers = GraphNodeManager(graph), GraphEdgeManager(graph), GraphQueryService(graph)
+        self._node_manager, self._edge_manager, self._query_service = managers
+        self._persistence.graph = graph
+        self.graph = graph
 
     def get_graph(self) -> nx.DiGraph:
         """Return underlying NetworkX graph."""

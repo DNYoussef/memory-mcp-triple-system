@@ -75,8 +75,9 @@ class GraphPersistence:
         """Mark graph as modified, requiring persistence on next save."""
         self._dirty = True
 
-    def save(self, file_path: Optional[Path] = None, force: bool = False) -> bool:
-        """Save graph to JSON file. Thread-safe. Skips write if not dirty."""
+    def save(self, file_path: Optional[Path] = None, force: bool = False, graph: Optional[nx.DiGraph] = None) -> bool:
+        """Save graph to JSON file. Thread-safe. Skips write if not dirty. graph: write this graph instead of the
+        live one (GraphService.consolidate_entities saves its working copy, then makes it the live graph)."""
         # MEM-005: Acquire lock before file operations
         with self._lock:
             if self.load_error:
@@ -92,7 +93,7 @@ class GraphPersistence:
                 else:
                     file_path = Path(file_path)
 
-                data = nx.node_link_data(self.graph)
+                data = nx.node_link_data(self.graph if graph is None else graph)
 
                 # 1B: write a sibling temp file and replace, so an interrupted save leaves the prior graph.
                 # Named per process and thread: two writers never share a temp file.

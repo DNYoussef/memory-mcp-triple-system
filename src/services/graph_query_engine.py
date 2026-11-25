@@ -58,9 +58,20 @@ class GraphQueryEngine(PPRAlgorithmsMixin):
             raise ValueError("graph_service cannot be None")
 
         self.graph_service = graph_service
-        self.graph = graph_service.get_graph()
+        graph_service.get_graph()  # K8: refuses a graph that failed to load
+        self._graph: Optional[nx.DiGraph] = None
 
         logger.info("GraphQueryEngine initialized")
+
+    @property
+    def graph(self) -> nx.DiGraph:
+        """The service's live graph, read on each use: consolidate_entities swaps in a new graph object, so a
+        reference captured at init would go stale. A graph assigned here (tests) is used instead."""
+        return self._graph if self._graph is not None else self.graph_service.graph
+
+    @graph.setter
+    def graph(self, graph: nx.DiGraph) -> None:
+        self._graph = graph
 
     def personalized_pagerank(
         self,
