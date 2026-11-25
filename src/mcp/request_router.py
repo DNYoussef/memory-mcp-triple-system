@@ -317,6 +317,7 @@ def _get_ingestion_service(tool: "NexusSearchTool"):
         event_log=getattr(tool, "event_log", None),
         chunker=getattr(vector_tool, "chunker", None),
         kv_store=getattr(tool, "kv_store", None),
+        entity_fault=getattr(tool, "entity_service_error", None),
     )
     setattr(tool, "_ingestion_service", service)
     return service
@@ -338,40 +339,43 @@ def _store_entities_to_graph(
         if not entities:
             return 0
 
-        tool.graph_service.add_chunk_node(
-            chunk_id,
-            {
-                "text": text[:500],
-                "file_path": metadata.get("key", "manual_entry"),
-                "timestamp": metadata.get("timestamp"),
-            },
-        )
-
-        entities_added = 0
-        for ent in entities:
-            entity_id = ent["text"].lower().replace(" ", "_")
-            tool.graph_service.add_entity_node(
-                entity_id,
-                ent["type"],
-                {"text": ent["text"], "start": ent["start"], "end": ent["end"]},
-            )
-            tool.graph_service.add_relationship(
+        # One chunk with its entities, edges and save as one write: a consolidation swap (it holds this lock from
+        # its copy to its swap) can neither drop part of it nor absorb an entity between its node and its edge.
+        with tool.graph_service.write_lock:
+            tool.graph_service.add_chunk_node(
                 chunk_id,
-                GraphService.EDGE_MENTIONS,
-                entity_id,
                 {
-                    "entity_type": ent["type"],
-                    "position": ent["start"],
-                    "confidence": 0.8,
+                    "text": text[:500],
+                    "file_path": metadata.get("key", "manual_entry"),
+                    "timestamp": metadata.get("timestamp"),
                 },
             )
-            try:
-                tool.graph_service.link_similar_entities(entity_id, embedder=embedder)
-            except Exception:
-                pass
-            entities_added += 1
 
-        tool.graph_service.save_graph()
+            entities_added = 0
+            for ent in entities:
+                entity_id = ent["text"].lower().replace(" ", "_")
+                tool.graph_service.add_entity_node(
+                    entity_id,
+                    ent["type"],
+                    {"text": ent["text"], "start": ent["start"], "end": ent["end"]},
+                )
+                tool.graph_service.add_relationship(
+                    chunk_id,
+                    GraphService.EDGE_MENTIONS,
+                    entity_id,
+                    {
+                        "entity_type": ent["type"],
+                        "position": ent["start"],
+                        "confidence": 0.8,
+                    },
+                )
+                try:
+                    tool.graph_service.link_similar_entities(entity_id, embedder=embedder)
+                except Exception:
+                    pass
+                entities_added += 1
+
+            tool.graph_service.save_graph()
         return entities_added
     except Exception as exc:
         logger.error("graph store failed: %s", exc, exc_info=True)
@@ -544,8 +548,9 @@ def _task_recall(arguments: Dict[str, Any], tool: "NexusSearchTool") -> Dict[str
     max_hops, limit = arguments.get("max_hops", 1), arguments.get("limit", 10)
     if bead is None:
         return _text_result("invalid task recall: project and max_hops need bead (a task id)", True)
-    if getattr(tool, "hipporag_service", None) is None:
-        return _text_result("Task recall unavailable: HippoRAG service not initialized", True)
+    fault = _graph_load_error(tool)  # K8: a faulted graph is named, not hidden behind a missing service
+    if fault or getattr(tool, "hipporag_service", None) is None:
+        return _text_result(f"Task recall unavailable: {fault or 'HippoRAG service not initialized'}", True)
     try:
         got = tool.hipporag_service.retrieve_from_task(
             bead, tool.vector_search_tool.indexer, project=project, max_hops=max_hops, top_k=limit
@@ -653,6 +658,9 @@ def handle_lifecycle_status(
     fault = _graph_load_error(tool)
     if fault:
         stats = {**stats, "graph": {"status": "faulted", "error": fault}}
+    entity_fault = getattr(tool, "entity_service_error", None)  # K8 r3: stores are refused while it lasts
+    if entity_fault:
+        stats = {**stats, "entity_extraction": {"status": "faulted", "error": entity_fault}}
     return _text_result(json.dumps(stats), bool(stats.get("error")))
 
 

@@ -12,12 +12,30 @@ See: ppr_algorithms.py
 
 from typing import List, Dict, Tuple, Optional, Any
 from collections import deque
+import contextlib
+import functools
+import threading
 from dataclasses import dataclass, field
 import networkx as nx
 from loguru import logger
 
 from .graph_service import GraphService
 from .ppr_algorithms import PPRAlgorithmsMixin
+
+
+def _one_graph(method):
+    """Run a public query against one graph: the service's graph when the outermost query began. Every helper and
+    PPR (its cache signature included) reads that same object through self.graph, so a consolidation swap during
+    the query cannot mix generations; the next query reads the then live graph. Nested public calls reuse it."""
+    @functools.wraps(method)
+    def run(self, *args, **kwargs):
+        with self.one_graph():
+            return method(self, *args, **kwargs)
+    return run
+
+
+class _Pin(threading.local):
+    graph: Optional[nx.DiGraph] = None
 
 
 @dataclass
@@ -58,10 +76,40 @@ class GraphQueryEngine(PPRAlgorithmsMixin):
             raise ValueError("graph_service cannot be None")
 
         self.graph_service = graph_service
-        self.graph = graph_service.get_graph()
+        graph_service.get_graph()  # K8: refuses a graph that failed to load
+        self._graph: Optional[nx.DiGraph] = None
+        self._pin = _Pin()  # per thread: the graph of the query this thread is running
 
         logger.info("GraphQueryEngine initialized")
 
+    @property
+    def graph(self) -> nx.DiGraph:
+        """Inside a query, the graph that query began with (_one_graph); between queries, the service's live graph
+        (consolidate_entities swaps in a new object, so a reference captured at init would go stale). A graph
+        assigned here (tests) is used instead."""
+        if self._graph is not None:
+            return self._graph
+        pinned = self._pin.graph
+        return pinned if pinned is not None else self.graph_service.graph
+
+    @graph.setter
+    def graph(self, graph: nx.DiGraph) -> None:
+        self._graph = graph
+
+    @contextlib.contextmanager
+    def one_graph(self):
+        """Pin, for this thread, the service's live graph across everything inside the block (a compound request of
+        several queries); yields it. Inside an outer pin it reuses that graph; the outermost block releases it."""
+        if self._pin.graph is not None:
+            yield self._pin.graph
+            return
+        self._pin.graph = self.graph_service.graph
+        try:
+            yield self._pin.graph
+        finally:
+            self._pin.graph = None
+
+    @_one_graph
     def personalized_pagerank(
         self,
         query_nodes: List[str],
@@ -111,6 +159,7 @@ class GraphQueryEngine(PPRAlgorithmsMixin):
     # - _ppr_fallback, _degree_centrality_fallback, _validate_nodes, _create_personalization_vector
     # This reduces graph_query_engine.py from ~573 LOC to ~460 LOC (20% reduction)
 
+    @_one_graph
     def rank_chunks_by_ppr(
         self, ppr_scores: Dict[str, float], top_k: int = 10, eligible: Optional[set] = None
     ) -> List[Tuple[str, float]]:
@@ -182,6 +231,7 @@ class GraphQueryEngine(PPRAlgorithmsMixin):
 
         return mentioned
 
+    @_one_graph
     def get_entity_neighbors(
         self, entity_id: str, edge_type: Optional[str] = None
     ) -> List[str]:
@@ -212,6 +262,7 @@ class GraphQueryEngine(PPRAlgorithmsMixin):
         logger.debug(f"Found {len(neighbors)} neighbors for {entity_id}")
         return neighbors
 
+    @_one_graph
     def multi_hop_search(
         self,
         start_nodes: List[str],
@@ -334,6 +385,7 @@ class GraphQueryEngine(PPRAlgorithmsMixin):
 
             ctx.queue.append((neighbor, new_distance, new_path))
 
+    @_one_graph
     def expand_with_synonyms(
         self, entity_nodes: List[str], max_synonyms: int = 5
     ) -> List[str]:
@@ -379,6 +431,7 @@ class GraphQueryEngine(PPRAlgorithmsMixin):
             logger.error(f"Synonym expansion failed: {e}")
             return entity_nodes
 
+    @_one_graph
     def get_entity_neighborhood(
         self, entity_id: str, hops: int = 1, include_chunks: bool = True
     ) -> Dict[str, List[str]]:
@@ -449,6 +502,7 @@ class GraphQueryEngine(PPRAlgorithmsMixin):
 
         return list(chunks)
 
+    @_one_graph
     def retrieve_multi_hop(
         self, query: str, max_hops: int = 3, top_k: int = 5, eligible: Optional[set] = None
     ) -> List[Dict[str, Any]]:
@@ -511,6 +565,7 @@ class GraphQueryEngine(PPRAlgorithmsMixin):
             logger.error(f"retrieve_multi_hop failed: {e}")
             raise
 
+    @_one_graph
     def query(
         self, query: str, max_hops: int = 3, top_k: int = 10
     ) -> List[Dict[str, Any]]:

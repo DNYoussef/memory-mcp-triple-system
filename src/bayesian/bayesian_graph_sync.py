@@ -97,32 +97,35 @@ class BayesianGraphSync:
         updates = []
         skipped = 0
 
-        # Process each queried variable
-        for var, prob_data in results.items():
-            probabilities = prob_data.get("probabilities", {})
+        # The service's write_lock across finding, updating and reading back the edges: consolidation holds it
+        # from its copy to its swap, so these writes are never dropped by the swap nor read back from another graph.
+        with self.graph_service.write_lock:
+            # Process each queried variable
+            for var, prob_data in results.items():
+                probabilities = prob_data.get("probabilities", {})
 
-            # Find edges related to this variable
-            related_edges = self._find_related_edges(var, evidence)
+                # Find edges related to this variable
+                related_edges = self._find_related_edges(var, evidence)
 
-            for source, target in related_edges:
-                # Get posterior for positive state across pgmpy/lightweight encodings.
-                posterior = self._positive_state_probability(probabilities)
+                for source, target in related_edges:
+                    # Get posterior for positive state across pgmpy/lightweight encodings.
+                    posterior = self._positive_state_probability(probabilities)
 
-                # Update edge confidence
-                success = self.graph_service.update_edge_from_bayesian(
-                    source=source,
-                    target=target,
-                    bayesian_posterior=posterior,
-                    prior_weight=self.prior_weight,
-                    posterior_weight=self.posterior_weight,
-                )
+                    # Update edge confidence
+                    success = self.graph_service.update_edge_from_bayesian(
+                        source=source,
+                        target=target,
+                        bayesian_posterior=posterior,
+                        prior_weight=self.prior_weight,
+                        posterior_weight=self.posterior_weight,
+                    )
 
-                if success:
-                    edge_data = self.graph_service.graph.get_edge_data(source, target)
-                    new_conf = edge_data.get("confidence", 0.5)
-                    updates.append((source, target, posterior, new_conf))
-                else:
-                    skipped += 1
+                    if success:
+                        edge_data = self.graph_service.graph.get_edge_data(source, target)
+                        new_conf = edge_data.get("confidence", 0.5)
+                        updates.append((source, target, posterior, new_conf))
+                    else:
+                        skipped += 1
 
         logger.info(
             f"BayesianGraphSync: {len(updates)} edges updated, {skipped} skipped"

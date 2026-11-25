@@ -4,6 +4,7 @@ The pre-1C tests asserted the removed pipeline (timestamp chunk ids, one index_c
 vector store). The idempotent store needs real authorities to verify, so these use real Chroma, graph and event
 stores in tmp_path with a fixture embedder; the receipt behaviour itself is in test_1c_idempotent_store.py.
 """
+from pathlib import Path
 from unittest.mock import MagicMock
 
 import pytest
@@ -94,9 +95,40 @@ def test_ingest_calls_lifecycle_maintenance_after_a_fresh_write_only(service, mo
     mock_services["lifecycle_manager"].archive_demoted_chunks.assert_called_once()
 
 
-def test_ingest_graceful_without_entity_service(mock_services):
+def test_ingest_refuses_without_entity_service(mock_services):
+    # K8 r3 (David, Q6): no note is stored without its graph links; nothing is planned, embedded or written
     mock_services["entity_service"] = None
-    svc = MemoryIngestionService(**mock_services)
+    svc = MemoryIngestionService(**mock_services, entity_fault="OSError: unit spaCy model missing")
+    result = svc.ingest("No entities here", {})
+    assert result["success"] is False and result["status"] == "refused", result
+    assert "Entity extraction failed to start" in result["error"] and "unit spaCy model missing" in result["error"]
+    assert mock_services["embedder"].calls == [] and mock_services["indexer"].collection.count() == 0
+    assert not list(Path(mock_services["graph_service"].data_dir).rglob("*.plan.json"))
+
+
+def test_a_crashed_plan_is_not_repaired_without_entity_service(mock_services):
+    class Crash(BaseException):
+        pass
+
+    def crash(step, cid=None):
+        if step == "vector_write":
+            raise Crash()
+    first = MemoryIngestionService(**mock_services)
+    first._idem_checkpoint = crash
+    with pytest.raises(Crash):  # the plan is frozen with its graph effects, then the process dies
+        first.ingest("David built GuardSpine", {})
+    rows = mock_services["indexer"].collection.count()
+    result = MemoryIngestionService(**dict(mock_services, entity_service=None)).ingest("David built GuardSpine", {})
+    assert result["success"] is False and result["status"] == "refused", result
+    assert mock_services["indexer"].collection.count() == rows
+    assert not list(Path(mock_services["graph_service"].data_dir).rglob("*.complete.json"))
+    result = MemoryIngestionService(**mock_services).ingest("David built GuardSpine", {})  # extractor back
+    assert result["success"] is True and result["status"] == "stored", result
+
+
+def test_ingest_without_entity_service_only_on_explicit_opt_in(mock_services):
+    mock_services["entity_service"] = None
+    svc = MemoryIngestionService(**mock_services, store_without_graph=True)
     result = svc.ingest("No entities here", {})
     assert result["success"] is True
     assert mock_services["graph_service"].graph.number_of_nodes() == 0

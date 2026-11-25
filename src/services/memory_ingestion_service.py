@@ -58,7 +58,14 @@ class MemoryIngestionService:
         event_log,
         chunker=None,
         kv_store=None,
+        entity_fault: Optional[str] = None,
+        store_without_graph: bool = False,
     ):
+        # K8 r3 (David, 2026-11-24, Q6): without an entity extractor and a graph a new store is refused, naming
+        # entity_fault (why the extractor failed to start). Only an explicit store_without_graph=True (a test or
+        # offline fixture, never the production wiring) stores notes without graph links.
+        self._entity_fault = entity_fault
+        self._store_without_graph = store_without_graph
         self._embedder = embedder
         self._indexer = indexer
         self._graph_service = graph_service
@@ -217,7 +224,12 @@ class MemoryIngestionService:
             if plan is None:
                 if store.complete_path(key).exists():
                     raise Uncertain("completion receipt present without its plan")
-                plan, plan_bytes = self._freeze_plan(store, manifest, text, caller, ident, key, source, generated)
+                existing, _ = self._disk_graph()  # K8 r3 (Assayer LOW 1): both checks before chunking or embedding
+                refused = self._refusal()
+                if refused:
+                    return refused
+                plan, plan_bytes = self._freeze_plan(store, manifest, text, caller, ident, key, source, generated,
+                                                     existing)
                 manifest = store.manifest()
             elif durable_ack.digest(plan["caller"]) != durable_ack.digest(caller):
                 return {"success": False, "status": "conflict",
@@ -230,6 +242,9 @@ class MemoryIngestionService:
             if complete:
                 self._record_facts(found)
             else:
+                refused = self._refusal()  # an incomplete plan is not repaired without its graph effects either
+                if refused:
+                    return refused
                 self._repair(store, plan, plan_bytes, found)
         except Exception as e:  # BaseException (a crash, a kill) is never caught: no compensating writes
             return {"success": False, "status": "uncertain", "error": f"{durable_ack.MARK}: {e}"}
@@ -280,6 +295,16 @@ class MemoryIngestionService:
     def _graph_enabled(self) -> bool:
         return bool(self._entity_service and self._graph_service)
 
+    def _refusal(self) -> Optional[Dict[str, Any]]:
+        """The reply refusing a write that would store a note without its graph links; None when it may proceed."""
+        if self._graph_enabled() or self._store_without_graph:
+            return None
+        why = (f"Entity extraction failed to start ({self._entity_fault or 'no entity extractor'})"
+               if not self._entity_service else "No graph service")
+        return {"success": False, "status": "refused",
+                "error": f"{why}; a note is never stored without its graph links, so nothing was written. Restart "
+                         f"the server once the fault is fixed"}
+
     def _load_persisted_graph(self) -> None:
         """Graph effects are never applied to a graph that was not loaded: saving it would replace graph.json."""
         data_dir = getattr(self._graph_service, "data_dir", None)
@@ -291,8 +316,10 @@ class MemoryIngestionService:
     # Planning (first write only)
     # ------------------------------------------------------------------
 
-    def _freeze_plan(self, store, manifest, text, caller, ident, key, source, generated) -> Tuple[Dict[str, Any], bytes]:
-        """Chunk, embed and extract once; write the sidecar, publish it, then write the immutable plan."""
+    def _freeze_plan(self, store, manifest, text, caller, ident, key, source, generated,
+                     existing) -> Tuple[Dict[str, Any], bytes]:
+        """Chunk, embed and extract once; write the sidecar, publish it, then write the immutable plan. existing: the
+        persisted graph's nodes, read (and its load fault refused) before any of that."""
         parts = self._chunk_text(text, caller)
         ids = idem_v2.chunk_ids(ident, parts)
         vectors = idem_v2.as_vectors(self._embedder.encode(parts), len(parts))
@@ -304,7 +331,7 @@ class MemoryIngestionService:
             raise Uncertain(f"the embedder ({spec['model_id']}) is not the active generation's "
                             f"({manifest['spec']['model_id']}); nothing was written")
         base = self._row_metadata(text, caller, source, generated)
-        graphs = self._plan_graph(store, ids, parts, base)
+        graphs = self._plan_graph(store, ids, parts, base, existing)
         chunks = [
             {"id": cid, "text": part, "graph": graph,
              "metadata": dict(base, chunk_index=i, total_chunks=len(parts), v2_note_key=key, v2_chunk_id=cid)}
@@ -344,10 +371,11 @@ class MemoryIngestionService:
         )
         return VectorIndexer.sanitize_metadata(row)
 
-    def _plan_graph(self, store, ids: List[str], parts: List[str], base: Dict[str, Any]) -> List[Dict[str, Any]]:
+    def _plan_graph(self, store, ids: List[str], parts: List[str], base: Dict[str, Any],
+                    existing: Dict[str, Any]) -> List[Dict[str, Any]]:
         """Each chunk's graph effects, extracted into a scratch graph that is never saved. Target attributes are
         read after the whole note, so applying the chunks in order ends in exactly the planned graph."""
-        if not self._graph_enabled():
+        if not self._graph_enabled():  # only with store_without_graph: _refusal stopped every other caller
             return [{"nodes": [], "edges": []} for _ in ids]
         from .graph_service import GraphService
 
@@ -359,7 +387,6 @@ class MemoryIngestionService:
         g, out = scratch.graph, []
         # P2: a target the persisted graph already holds keeps its attributes there (_apply_graph never overwrites a
         # shared target), so the receipt freezes those, not this note's extraction (another entity_type, offsets)
-        existing, _ = self._disk_graph()
         for cid in ids:
             targets = sorted(g.successors(cid))
             for t in targets:  # P2 r2 (Assayer M1): never freeze a damaged persisted target as the receipt
@@ -482,10 +509,16 @@ class MemoryIngestionService:
             raise Uncertain(f"graph edges of {cid} differ from its receipt")
 
     def _disk_graph(self) -> Tuple[Dict[str, Any], Dict[Tuple[str, str], Any]]:
-        """graph.json as persisted (the authority), not the in-memory graph."""
-        if not self._graph_enabled():
+        """graph.json as persisted (the authority), not the in-memory graph. K8: a graph that failed to load (any
+        shape: unparseable, rejected by NetworkX, or removed after the fault) is refused, entity extractor or not."""
+        data_dir = getattr(self._graph_service, "data_dir", None)
+        if not isinstance(data_dir, (str, Path)):
             return {}, {}
-        path = Path(self._graph_service.data_dir) / "graph.json"
+        try:
+            self._graph_service.ensure_loaded()
+        except RuntimeError as e:
+            raise Uncertain(f"graph.json unreadable: {e}") from None
+        path = Path(data_dir) / "graph.json"
         if not path.exists():
             return {}, {}
         try:

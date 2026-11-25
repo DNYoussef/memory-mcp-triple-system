@@ -92,31 +92,32 @@ class HippoRagService:
         logger.info(f"HippoRAG retrieve: '{query}' (top_k={top_k})")
 
         try:
-            # Step 1+2: Extract entities (NER) and match to graph nodes.
-            query_entities = self._extract_query_entities(query)
-            query_nodes = self._match_entities_to_nodes(query_entities)
+            with self.graph_query_engine.one_graph():  # one graph from seed matching to formatting
+                # Step 1+2: Extract entities (NER) and match to graph nodes.
+                query_entities = self._extract_query_entities(query)
+                query_nodes = self._match_entities_to_nodes(query_entities)
 
-            # Fallback for short/keyword queries (e.g. "Tesla") where spaCy NER
-            # extracts nothing from the lack of sentence context: match the
-            # normalized query phrase and tokens directly against graph nodes.
-            if not query_nodes:
-                query_nodes = self._match_query_tokens_to_nodes(query)
+                # Fallback for short/keyword queries (e.g. "Tesla") where spaCy NER
+                # extracts nothing from the lack of sentence context: match the
+                # normalized query phrase and tokens directly against graph nodes.
+                if not query_nodes:
+                    query_nodes = self._match_query_tokens_to_nodes(query)
 
-            if not query_nodes:
-                logger.warning(f"No query entities found in graph for: {query}")
-                return []
+                if not query_nodes:
+                    logger.warning(f"No query entities found in graph for: {query}")
+                    return []
 
-            # Step 3: Run PPR and rank chunks
-            ranked_chunks = self._run_ppr_and_rank(query_nodes, alpha, top_k)
-            if not ranked_chunks:
-                logger.warning("No chunks ranked")
-                return []
+                # Step 3: Run PPR and rank chunks
+                ranked_chunks = self._run_ppr_and_rank(query_nodes, alpha, top_k)
+                if not ranked_chunks:
+                    logger.warning("No chunks ranked")
+                    return []
 
-            # Step 4: Format results
-            results = self._format_retrieval_results(ranked_chunks, query_nodes)
+                # Step 4: Format results
+                results = self._format_retrieval_results(ranked_chunks, query_nodes)
 
-            logger.info(f"Retrieved {len(results)} chunks for query")
-            return results
+                logger.info(f"Retrieved {len(results)} chunks for query")
+                return results
 
         except Exception as e:
             logger.error(f"Retrieve failed: {e}")
@@ -168,8 +169,8 @@ class HippoRagService:
         results: List[RetrievalResult] = []
 
         for rank, (chunk_id, score) in enumerate(ranked_chunks, 1):
-            # Get chunk metadata
-            node_data = self.graph_service.get_node(chunk_id)
+            # Get chunk metadata (from the request's pinned graph)
+            node_data = self.graph_query_engine.graph.nodes[chunk_id]
             chunk_text = node_data.get("metadata", {}).get("text", "")
 
             result = RetrievalResult(
@@ -225,10 +226,8 @@ class HippoRagService:
         matched_nodes = []
 
         for entity_id in entities:
-            # Check for exact match in graph
-            node = self.graph_service.get_node(entity_id)
-
-            if node is not None:
+            # Check for exact match in graph (the request's pinned graph)
+            if entity_id in self.graph_query_engine.graph:
                 matched_nodes.append(entity_id)
                 logger.debug(f"Exact match found: {entity_id}")
             else:
@@ -359,24 +358,25 @@ class HippoRagService:
         )
 
         try:
-            # Extract and match entities
-            query_nodes = self._get_query_nodes(query)
-            if not query_nodes:
-                return []
+            with self.graph_query_engine.one_graph():  # one graph from seed matching to formatting
+                # Extract and match entities
+                query_nodes = self._get_query_nodes(query)
+                if not query_nodes:
+                    return []
 
-            # Expand with multi-hop search
-            expanded_entities = self._expand_entities_multi_hop(query_nodes, max_hops)
-            if not expanded_entities:
-                return []
+                # Expand with multi-hop search
+                expanded_entities = self._expand_entities_multi_hop(query_nodes, max_hops)
+                if not expanded_entities:
+                    return []
 
-            # Run PPR and rank chunks
-            results = self._ppr_rank_and_format(expanded_entities, top_k)
+                # Run PPR and rank chunks
+                results = self._ppr_rank_and_format(expanded_entities, top_k)
 
-            logger.info(
-                f"Multi-hop retrieve found {len(results)} chunks "
-                f"using {len(expanded_entities)} entities"
-            )
-            return results
+                logger.info(
+                    f"Multi-hop retrieve found {len(results)} chunks "
+                    f"using {len(expanded_entities)} entities"
+                )
+                return results
 
         except Exception as e:
             logger.error(f"Multi-hop retrieve failed: {e}")

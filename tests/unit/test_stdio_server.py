@@ -27,6 +27,12 @@ def _with_real_vector_store(tool, tmp_path, monkeypatch):
     # unit length: the pinned spec declares the model's own normalization, enforced at write (1C r2 flag b)
     pipe.encode.return_value = [[0.6, 0.8, 0.0]]
     tool.vector_search_tool.embedder = pipe
+    # K8 r3: these tests check the store reply, not graph effects (the tool has no entity extractor), so they opt in
+    # to storing without graph links explicitly; the production wiring never does (test_k8_boot_graph_fault.py)
+    from functools import partial
+    from src.services import memory_ingestion_service as mis
+
+    monkeypatch.setattr(mis, "MemoryIngestionService", partial(mis.MemoryIngestionService, store_without_graph=True))
     return tool
 
 

@@ -223,16 +223,24 @@ class NexusSearchTool:
                 f"Loaded existing graph: {self.graph_service.get_node_count()} nodes"
             )
 
-        # Initialize entity service for NER extraction
+        # Initialize entity service for NER extraction. K8 r3: its fault is kept; stores are refused until restart
+        self.entity_service_error = None
         try:
             self.entity_service = EntityService()
             logger.info("EntityService initialized for graph population")
+        except Exception as e:
+            self.entity_service_error = f"{type(e).__name__}: {e}"
+            logger.error(f"EntityService init failed (stores refused until restart): {self.entity_service_error}")
+            self.entity_service = None
+
+        # K8: a graph load fault leaves HippoRAG unavailable until restart, but it must not disable graph features:
+        # with the entity service kept, a store refuses the faulted graph instead of acking with no graph effects.
+        try:
             self.hipporag_service = HippoRagService(
                 graph_service=self.graph_service, entity_service=self.entity_service
             )
         except Exception as e:
-            logger.warning(f"EntityService init failed (graph features disabled): {e}")
-            self.entity_service = None
+            logger.error(f"HippoRagService unavailable: {e}")
             self.hipporag_service = None
 
         # Beads task management integration (MEMORY_MCP_BEADS_CLI, then BEADS_BINARY)
