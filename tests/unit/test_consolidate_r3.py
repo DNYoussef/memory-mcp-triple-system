@@ -120,6 +120,44 @@ def test_a_bayesian_write_during_consolidation_is_kept(tmp_path, monkeypatch):
     assert svc._persistence._dirty is True  # acknowledged, not yet saved: still pending
 
 
+def test_a_bayesian_update_reads_back_from_the_graph_it_wrote(tmp_path, monkeypatch):
+    """BayesianGraphSync holds write_lock from update to read-back: a swap between them would re-point the absorbed
+    node's edge and the read-back would find no edge (AttributeError on None)."""
+    from src.bayesian.bayesian_graph_sync import BayesianGraphSync
+    svc = _service(tmp_path)
+    svc.add_entity_node("zeta_target", "PERSON", {"text": "zeta_target"})
+    svc.add_relationship("acme_corps", "related_to", "zeta_target")
+    real, updated, consolidated, seen = svc.update_edge_from_bayesian, threading.Event(), threading.Event(), {}
+
+    def update_then_pause(**kwargs):
+        ok = real(**kwargs)
+        updated.set()
+        seen["swapped_before_read_back"] = consolidated.wait(0.5)
+        return ok
+    monkeypatch.setattr(svc, "update_edge_from_bayesian", update_then_pause)
+
+    def writer():
+        try:
+            seen["receipt"] = BayesianGraphSync(svc).update_graph_from_inference(
+                {"results": {"acme_corps": {"probabilities": {"true": 0.9}}}})
+        except Exception as exc:
+            seen["error"] = repr(exc)
+
+    def consolidate():
+        seen["result"] = svc.consolidate_entities(EntityConsolidator(0.85))
+        consolidated.set()
+    w, c = threading.Thread(target=writer), threading.Thread(target=consolidate)
+    w.start()
+    assert updated.wait(10)
+    c.start()
+    w.join(10)
+    c.join(10)
+    assert not w.is_alive() and not c.is_alive() and seen["result"]["saved"]
+    assert "error" not in seen, "READ_BACK_FROM_ANOTHER_GRAPH " + seen.get("error", "")
+    assert seen["swapped_before_read_back"] is False and seen["receipt"]["edges_updated"] >= 1
+    assert svc.graph.edges["acme_corp", "zeta_target"]["confidence"] == pytest.approx(0.7 * 0.5 + 0.3 * 0.9)
+
+
 @pytest.mark.parametrize("route", ["save_graph", "persistence"])
 def test_an_uncoordinated_save_cannot_land_between_save_and_swap(tmp_path, monkeypatch, route):
     """Keel F2 second half: another save right after consolidation's save, before its swap, would write the old
