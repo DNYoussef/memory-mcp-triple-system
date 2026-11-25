@@ -520,7 +520,11 @@ class EntityConsolidator:
         Find and merge every duplicate group (a pinned member is the group's canonical).
 
         Returns groups_found, entities_merged, canonical_entities and consolidation_rate (merged / nodes before).
+        Refuses (RuntimeError, before any change) a multi-edge graph: re-pointing keyed parallel edges is not built.
         """
+        if graph.is_multigraph():
+            raise RuntimeError("Refused: the graph is a multi-edge graph (MultiDiGraph); entity consolidation only "
+                               "handles graphs with one edge per node pair, so no entity was merged")
         nodes_before = graph.number_of_nodes()
         pinned = self.receipt_targets(graph)
         groups = self.find_duplicate_entities(graph, pinned)
