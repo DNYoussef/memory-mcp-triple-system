@@ -429,6 +429,36 @@ def get_lifecycle_manager() -> MemoryLifecycleManager:
     return _lifecycle_manager
 
 
+def _build_bayesian_network(graph: Any) -> Any:
+    """The HTTP Bayesian network for graph (NetworkBuilder), or None when the build fails (logged)."""
+    try:
+        from src.bayesian import BAYESIAN_BACKEND
+
+        max_n = 50 if BAYESIAN_BACKEND == "lightweight" else 1000
+        return NetworkBuilder(max_nodes=max_n).build_network(graph)
+    except (ValueError, RuntimeError, TimeoutError) as exc:
+        logger.warning("Bayesian network build failed: %s", exc)
+        return None
+
+
+def _refresh_bayesian_network(graph: Any) -> bool:
+    """After consolidation: rebuild the network of the running processor from graph, so it no longer names absorbed
+    entities. True only when a new network was set; otherwise (no processor or Bayesian layer yet, or the build
+    failed) the old network stays and the caller reports False. Never raises: the merge is already saved."""
+    engine = getattr(_nexus_processor, "probabilistic_query_engine", None)
+    if engine is None or NetworkBuilder is None:
+        return False
+    try:
+        network = _build_bayesian_network(graph)
+    except Exception as exc:
+        logger.warning("Bayesian network rebuild after consolidation failed: %s", exc)
+        return False
+    if network is None:
+        return False
+    engine.set_network(network)
+    return True
+
+
 def get_nexus_processor() -> NexusProcessor:
     """Lazy initialize NexusProcessor with all tiers."""
     global _nexus_processor
@@ -438,17 +468,9 @@ def get_nexus_processor() -> NexusProcessor:
                 graph_service = get_graph_service()
                 graph_query_engine = get_graph_query_engine()
 
-                bayesian_network = None
                 probabilistic_engine = None
                 if NetworkBuilder is not None and ProbabilisticQueryEngine is not None:
-                    try:
-                        from src.bayesian import BAYESIAN_BACKEND
-
-                        max_n = 50 if BAYESIAN_BACKEND == "lightweight" else 1000
-                        builder = NetworkBuilder(max_nodes=max_n)
-                        bayesian_network = builder.build_network(graph_service.graph)
-                    except (ValueError, RuntimeError, TimeoutError) as exc:
-                        logger.warning("Bayesian network build failed: %s", exc)
+                    bayesian_network = _build_bayesian_network(graph_service.graph)
                     probabilistic_engine = ProbabilisticQueryEngine(
                         timeout_seconds=1.0, network=bayesian_network
                     )
@@ -724,7 +746,8 @@ async def consolidate_memories() -> Dict[str, Any]:
 async def consolidate_entities() -> Dict[str, Any]:
     """Merge duplicate entity nodes of the knowledge graph and save it, under the data folder's write lock (the one
     ingestion and lifecycle hold). The reply says what was saved; a graph that failed to load is refused (503) and a
-    failed save is an error (500, the merges taken back), never a 200."""
+    failed save is an error (500, the merges taken back), never a 200. After a saved merge the HTTP Bayesian network
+    is rebuilt from the merged graph (bayesian_network_refreshed says whether it was)."""
     from src.services.entity_service import EntityConsolidator
 
     def run() -> Dict[str, Any]:
@@ -733,7 +756,10 @@ async def consolidate_entities() -> Dict[str, Any]:
                 graph_service = get_graph_service()  # K8: raises while graph.json failed to load
             except RuntimeError as e:
                 raise HTTPException(status_code=503, detail=f"Refused: {e}; no entity was merged") from None
-            return graph_service.consolidate_entities(EntityConsolidator(similarity_threshold=0.85))
+            with graph_service.write_lock:  # the network is built from the graph just published
+                result = graph_service.consolidate_entities(EntityConsolidator(similarity_threshold=0.85))
+                result["bayesian_network_refreshed"] = result["saved"] and _refresh_bayesian_network(graph_service.graph)
+            return result
 
     try:
         return await asyncio.to_thread(run)
