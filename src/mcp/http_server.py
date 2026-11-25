@@ -39,7 +39,7 @@ import uvicorn  # noqa: E402
 from loguru import logger  # noqa: E402
 
 # Import Memory MCP components
-from src.indexing.vector_indexer import VectorIndexer, chroma_read  # noqa: E402
+from src.indexing.vector_indexer import VectorIndexer, chroma_read, write_lock  # noqa: E402
 from src.stores.durable_ack import resolve_storage  # noqa: E402
 from src.indexing.embedding_pipeline import DocumentEmbedder, EmbeddingPipeline  # noqa: E402
 from src.indexing.embedding_pipeline import get_embedder as _shared_embedder  # noqa: E402
@@ -722,17 +722,23 @@ async def consolidate_memories() -> Dict[str, Any]:
 
 @app.post("/tools/consolidate_entities", dependencies=[Depends(require_tool_api_key)])
 async def consolidate_entities() -> Dict[str, Any]:
-    """Consolidate duplicate entities in knowledge graph."""
-    try:
-        from src.services.entity_service import EntityConsolidator
+    """Merge duplicate entity nodes of the knowledge graph and save it, under the data folder's write lock (the one
+    ingestion and lifecycle hold). The reply says what was saved; a graph that failed to load is refused (503) and a
+    failed save is an error (500, the merges taken back), never a 200."""
+    from src.services.entity_service import EntityConsolidator
 
-        graph_service = get_graph_service()
-        consolidator = EntityConsolidator(similarity_threshold=0.85)
-        result = await asyncio.to_thread(
-            consolidator.consolidate_all, graph_service.graph
-        )
-        graph_service.save_graph()
-        return result
+    def run() -> Dict[str, Any]:
+        with write_lock(get_indexer()):
+            try:
+                graph_service = get_graph_service()  # K8: raises while graph.json failed to load
+            except RuntimeError as e:
+                raise HTTPException(status_code=503, detail=f"Refused: {e}; no entity was merged") from None
+            return graph_service.consolidate_entities(EntityConsolidator(similarity_threshold=0.85))
+
+    try:
+        return await asyncio.to_thread(run)
+    except HTTPException:
+        raise
     except Exception as e:
         logger.error(f"Entity consolidation failed: {e}")
         raise HTTPException(status_code=500, detail=str(e))

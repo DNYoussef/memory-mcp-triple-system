@@ -273,6 +273,31 @@ class GraphService:
             return True
         return False
 
+    def consolidate_entities(self, consolidator: Any) -> Dict[str, Any]:
+        """Merge duplicate entities (consolidator.consolidate_all) and save graph.json. The caller holds the data
+        folder's write lock. Refused (RuntimeError, nothing merged) when the graph failed to load. When the save
+        fails the in-memory graph is put back as it was and RuntimeError is raised: the merges are never kept
+        unsaved, where the next save of any other change would write them."""
+        self.ensure_loaded()
+        before = self.graph.copy()
+        result = consolidator.consolidate_all(self.graph)
+        result.update(nodes_before=before.number_of_nodes(), nodes_after=self.graph.number_of_nodes(),
+                      edges_before=before.number_of_edges(), edges_after=self.graph.number_of_edges(), saved=False)
+        if not result["entities_merged"]:
+            return result
+        self._persistence.mark_dirty()
+        try:
+            saved, why = self.save_graph(), "save returned False"
+        except Exception as e:
+            saved, why = False, str(e)
+        if not saved:
+            self.graph.clear()  # in place: every component and caller holds this object
+            self.graph.update(before)
+            raise RuntimeError(f"graph save failed ({why}); the {result['entities_merged']} entity merges were taken "
+                               f"back (the graph stays marked changed, so the next save writes it as it was)")
+        result["saved"] = True
+        return result
+
     def get_graph(self) -> nx.DiGraph:
         """Return underlying NetworkX graph."""
         self.ensure_loaded()

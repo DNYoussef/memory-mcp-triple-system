@@ -406,93 +406,77 @@ class EntityService:
         return text.lower().replace(" ", "_").replace(".", "")
 
 
+# A v2 note's chunk node (idem_v2.chunk_ids). Its receipt names the nodes its edges point at; a repeat of the note
+# verifies they still exist, so those entities are never merged away (they may absorb others).
+V2_CHUNK_PREFIX = "mc2:"
+
+
+def _norm(name: str) -> str:
+    return name.lower().replace("_", " ").strip()
+
+
 class EntityConsolidator:
     """
-    Consolidate duplicate entities in knowledge graph.
+    Merge near-duplicate entity nodes of the knowledge graph.
 
-    Week 8 component for GraphRAG entity consolidation.
-    Merges duplicate entities (e.g., "NASA Rule 10", "NASA_Rule_10", "rule 10")
-    using string similarity (Levenshtein distance).
-
-    PREMORTEM Risk #7 Mitigation:
-    - Target: ≥90% consolidation accuracy
-    - Method: String similarity (difflib.SequenceMatcher)
-    - Use case: Merge entity variants across chunks
-
-    NASA Rule 10 Compliant: All methods ≤60 LOC
+    Two entity nodes (type "entity") of the same entity_type are duplicates when their normalized ids are at least
+    similarity_threshold alike (difflib.SequenceMatcher ratio). Chunk, note and concept nodes are never merged, nor
+    entities of different entity_types. Deterministic: ids are visited in sorted order and ties break by id.
     """
 
     def __init__(self, similarity_threshold: float = 0.85):
-        """
-        Initialize entity consolidator.
-
-        Args:
-            similarity_threshold: Min similarity for duplicate detection (0.85)
-
-        NASA Rule 10: 6 LOC (≤60) ✅
-        """
         self.similarity_threshold = similarity_threshold
-        logger.info(
-            f"EntityConsolidator initialized with threshold={similarity_threshold}"
-        )
+        logger.info(f"EntityConsolidator initialized with threshold={similarity_threshold}")
 
-    def find_duplicate_entities(self, graph: nx.DiGraph) -> List[Set[str]]:
+    @staticmethod
+    def receipt_targets(graph: nx.DiGraph) -> Set[str]:
+        """Entities a v2 note's receipt points at: the successors of its chunk nodes."""
+        return {t for n in graph if isinstance(n, str) and n.startswith(V2_CHUNK_PREFIX) for t in graph.successors(n)}
+
+    def find_duplicate_entities(self, graph: nx.DiGraph, pinned: Optional[Set[str]] = None) -> List[Set[str]]:
         """
-        Find groups of duplicate entities using string similarity.
-
-        Args:
-            graph: NetworkX knowledge graph
-
-        Returns:
-            List of entity groups (sets) that are duplicates
-
-        Example:
-            >>> consolidator = EntityConsolidator()
-            >>> duplicates = consolidator.find_duplicate_entities(graph)
-            >>> print(duplicates)
-            [
-                {"NASA Rule 10", "NASA_Rule_10", "rule 10"},
-                {"Python", "python", "Python language"}
-            ]
-
-        NASA Rule 10: 42 LOC (≤60) ✅
+        Groups (2+ ids each) of duplicate entities. Greedy, per entity_type in sorted id order: each unclaimed entity
+        claims every later unclaimed one within the threshold. A group holds at most one pinned entity
+        (receipt_targets), so no two of them are ever merged.
         """
-        # Get all entity nodes (filter by node type if available)
-        entity_nodes = [
-            node
-            for node in graph.nodes()
-            if isinstance(node, str)  # Entity IDs are strings
-        ]
+        if pinned is None:
+            pinned = self.receipt_targets(graph)
+        blocks: Dict[Any, List[str]] = {}
+        for node, attrs in graph.nodes(data=True):
+            if attrs.get("type") == GraphService.NODE_TYPE_ENTITY and isinstance(node, str):
+                blocks.setdefault(attrs.get("entity_type"), []).append(node)
+        groups: List[Set[str]] = []
+        for kind in sorted(blocks, key=str):
+            groups.extend(self._groups_of(sorted(blocks[kind]), pinned))
+        logger.info(f"Found {len(groups)} duplicate entity groups")
+        return groups
 
-        # Group entities by similarity
-        duplicate_groups: List[Set[str]] = []
-        processed: Set[str] = set()
-
-        for i, entity1 in enumerate(entity_nodes):
-            if entity1 in processed:
+    def _groups_of(self, ids: List[str], pinned: Set[str]) -> List[Set[str]]:
+        """The same groups as computing ratio() for every pair, faster: one matcher per seed (seq2 is cached) and
+        the two cheap upper bounds of ratio() (lengths, then character counts) before the full ratio, so a pair
+        is skipped only when it cannot reach the threshold."""
+        t = self.similarity_threshold
+        names = [_norm(i) for i in ids]
+        claimed = [False] * len(ids)
+        matcher = SequenceMatcher(None)
+        groups: List[Set[str]] = []
+        for i, seed in enumerate(ids):
+            if claimed[i]:
                 continue
-
-            # Start new group with this entity
-            group: Set[str] = {entity1}
-            processed.add(entity1)
-
-            # Find similar entities
-            for entity2 in entity_nodes[i + 1 :]:
-                if entity2 in processed:
+            claimed[i] = True
+            group, has_pin = {seed}, seed in pinned
+            matcher.set_seq2(names[i])
+            for j in range(i + 1, len(ids)):
+                if claimed[j] or (has_pin and ids[j] in pinned):
                     continue
-
-                similarity = self._calculate_similarity(entity1, entity2)
-
-                if similarity >= self.similarity_threshold:
-                    group.add(entity2)
-                    processed.add(entity2)
-
-            # Only add groups with 2+ entities (actual duplicates)
+                matcher.set_seq1(names[j])
+                if matcher.real_quick_ratio() >= t and matcher.quick_ratio() >= t and matcher.ratio() >= t:
+                    group.add(ids[j])
+                    claimed[j] = True
+                    has_pin = has_pin or ids[j] in pinned
             if len(group) > 1:
-                duplicate_groups.append(group)
-
-        logger.info(f"Found {len(duplicate_groups)} duplicate entity groups")
-        return duplicate_groups
+                groups.append(group)
+        return groups
 
     def merge_entities(
         self,
@@ -501,207 +485,74 @@ class EntityConsolidator:
         canonical_name: Optional[str] = None,
     ) -> str:
         """
-        Merge duplicate entities into single canonical entity.
-
-        Args:
-            graph: NetworkX knowledge graph
-            entity_group: Set of duplicate entity names
-            canonical_name: Name for merged entity (auto-select if None)
-
-        Returns:
-            Canonical entity name
-
-        Logic:
-        1. Select canonical name (most frequent or provided)
-        2. Consolidate chunk references from all variants
-        3. Merge node attributes (frequency, importance)
-        4. Update edges to point to canonical entity
-        5. Remove duplicate nodes
-
-        NASA Rule 10: 59 LOC (≤60) ✅
+        Fold entity_group into one canonical node and return its id. Every edge between a member and a node outside
+        the group is re-pointed to the canonical (where the canonical already has that edge, its data is kept);
+        edges inside the group would become self-loops and are dropped. The canonical's attributes win, missing
+        keys come from the other members in id order, chunk_ids are unioned, and merged_from lists the absorbed ids.
         """
-        if not entity_group or len(entity_group) < 2:
+        members = sorted(entity_group)
+        if len(members) < 2:
             logger.warning("Entity group too small for merging, skipping")
-            return list(entity_group)[0] if entity_group else ""
-
-        # Select canonical entity
-        if canonical_name is None:
-            canonical_name = self._select_canonical_entity(graph, entity_group)
-
-        # Consolidate attributes from all variants
-        merged_attrs = self._merge_attributes(graph, entity_group)
-
-        # Update graph
-        for entity in entity_group:
-            if entity == canonical_name:
-                # Update canonical entity with merged attributes
-                graph.nodes[canonical_name].update(merged_attrs)
+            return members[0] if members else ""
+        canon = canonical_name or self._select_canonical_entity(graph, entity_group)
+        graph.nodes[canon].update(self._merge_attributes(graph, entity_group, canon))
+        for m in members:
+            if m == canon:
                 continue
-
-            # Transfer all edges to canonical entity
-            # In-edges: (source → entity) becomes (source → canonical)
-            for pred in list(graph.predecessors(entity)):
-                edge_data = graph.get_edge_data(pred, entity)
-                if not graph.has_edge(pred, canonical_name):
-                    graph.add_edge(pred, canonical_name, **edge_data)
-
-            # Out-edges: (entity → target) becomes (canonical → target)
-            for succ in list(graph.successors(entity)):
-                edge_data = graph.get_edge_data(entity, succ)
-                if not graph.has_edge(canonical_name, succ):
-                    graph.add_edge(canonical_name, succ, **edge_data)
-
-            # Remove duplicate node
-            graph.remove_node(entity)
-
-        logger.info(f"Merged {len(entity_group)} entities into '{canonical_name}'")
-        return canonical_name
+            for u in sorted(graph.predecessors(m), key=str):
+                if u not in entity_group and not graph.has_edge(u, canon):
+                    graph.add_edge(u, canon, **graph.edges[u, m])
+            for v in sorted(graph.successors(m), key=str):
+                if v not in entity_group and not graph.has_edge(canon, v):
+                    graph.add_edge(canon, v, **graph.edges[m, v])
+            graph.remove_node(m)
+        logger.debug(f"Merged {len(members)} entities into '{canon}'")
+        return canon
 
     def consolidate_all(self, graph: nx.DiGraph) -> Dict[str, Any]:
         """
-        Run full consolidation pipeline on graph.
+        Find and merge every duplicate group (a pinned member is the group's canonical).
 
-        Returns:
-            {
-                "groups_found": 15,
-                "entities_merged": 42,
-                "canonical_entities": ["NASA Rule 10", "Python", ...],
-                "consolidation_rate": 0.93  # 93% accuracy
-            }
-
-        NASA Rule 10: 32 LOC (≤60) ✅
+        Returns groups_found, entities_merged, canonical_entities and consolidation_rate (merged / nodes before).
         """
-        initial_entity_count = graph.number_of_nodes()
-
-        # Find all duplicate groups
-        duplicate_groups = self.find_duplicate_entities(graph)
-
-        # Merge each group
-        canonical_entities = []
-        total_entities_merged = 0
-
-        for group in duplicate_groups:
-            canonical = self.merge_entities(graph, group)
-            canonical_entities.append(canonical)
-            total_entities_merged += len(group) - 1  # -1 for canonical itself
-
-        final_entity_count = graph.number_of_nodes()  # noqa: F841
-
-        # Calculate consolidation rate
-        consolidation_rate = (
-            total_entities_merged / initial_entity_count
-            if initial_entity_count > 0
-            else 0.0
-        )
-
-        logger.info(
-            f"Consolidation complete: {len(duplicate_groups)} groups, "
-            f"{total_entities_merged} entities merged, "
-            f"rate={consolidation_rate:.2%}"
-        )
-
+        nodes_before = graph.number_of_nodes()
+        pinned = self.receipt_targets(graph)
+        groups = self.find_duplicate_entities(graph, pinned)
+        canonical = [self.merge_entities(graph, g, min(g & pinned, default=None)) for g in groups]
+        merged = sum(len(g) - 1 for g in groups)
+        rate = merged / nodes_before if nodes_before else 0.0
+        logger.info(f"Consolidation complete: {len(groups)} groups, {merged} entities merged, rate={rate:.2%}")
         return {
-            "groups_found": len(duplicate_groups),
-            "entities_merged": total_entities_merged,
-            "canonical_entities": canonical_entities,
-            "consolidation_rate": consolidation_rate,
+            "groups_found": len(groups),
+            "entities_merged": merged,
+            "canonical_entities": canonical,
+            "consolidation_rate": rate,
         }
 
     def _calculate_similarity(self, entity1: str, entity2: str) -> float:
-        """
-        Calculate string similarity between two entities.
+        """SequenceMatcher ratio of the normalized names (lowercase, underscores as spaces)."""
+        return SequenceMatcher(None, _norm(entity1), _norm(entity2)).ratio()
 
-        Uses difflib.SequenceMatcher (Levenshtein-based).
+    def _select_canonical_entity(self, graph: nx.DiGraph, entity_group: Set[str]) -> str:
+        """The member with the most edges; ties go to the smallest id."""
+        return max(sorted(entity_group), key=lambda e: graph.degree(e) if e in graph else 0)
 
-        Args:
-            entity1: First entity name
-            entity2: Second entity name
-
-        Returns:
-            Similarity score (0-1)
-
-        NASA Rule 10: 13 LOC (≤60) ✅
-        """
-        # Normalize for comparison
-        norm1 = entity1.lower().replace("_", " ").strip()
-        norm2 = entity2.lower().replace("_", " ").strip()
-
-        # Calculate similarity
-        similarity = SequenceMatcher(None, norm1, norm2).ratio()
-
-        return similarity
-
-    def _select_canonical_entity(
-        self, graph: nx.DiGraph, entity_group: Set[str]
-    ) -> str:
-        """
-        Select canonical entity from group (most frequent variant).
-
-        Args:
-            graph: Knowledge graph
-            entity_group: Set of duplicate entity names
-
-        Returns:
-            Canonical entity name
-
-        NASA Rule 10: 22 LOC (≤60) ✅
-        """
-        # Score each entity by frequency (in-degree + out-degree)
-        scores: Dict[str, int] = {}
-
-        for entity in entity_group:
-            if entity in graph:
-                in_degree = graph.in_degree(entity)
-                out_degree = graph.out_degree(entity)
-                scores[entity] = in_degree + out_degree
-            else:
-                scores[entity] = 0
-
-        # Select entity with highest score
-        canonical = max(scores, key=lambda x: scores[x])
-
-        logger.debug(f"Selected canonical entity '{canonical}' from {entity_group}")
-        return canonical
-
-    def _merge_attributes(
-        self, graph: nx.DiGraph, entity_group: Set[str]
-    ) -> Dict[str, Any]:
-        """
-        Merge node attributes from all entities in group.
-
-        Args:
-            graph: Knowledge graph
-            entity_group: Set of duplicate entity names
-
-        Returns:
-            Merged attributes dictionary
-
-        NASA Rule 10: 30 LOC (≤60) ✅
-        """
+    def _merge_attributes(self, graph: nx.DiGraph, entity_group: Set[str], canonical: str) -> Dict[str, Any]:
+        """The canonical's attributes, then each missing key's first non-None value among the others in id order;
+        chunk_ids unioned and sorted; merged_from = every id the canonical now stands for."""
+        order = [canonical] + sorted(m for m in entity_group if m != canonical and m in graph)
         merged: Dict[str, Any] = {}
-
-        # Collect chunk_ids from all variants
-        all_chunk_ids: Set[str] = set()
-
-        for entity in entity_group:
-            if entity not in graph:
-                continue
-
-            attrs = graph.nodes[entity]
-
-            # Merge chunk_ids (if present)
-            if "chunk_ids" in attrs:
-                chunk_ids = attrs["chunk_ids"]
-                if isinstance(chunk_ids, list):
-                    all_chunk_ids.update(chunk_ids)
-
-            # Merge other attributes (take first non-None value)
+        chunk_ids: Set[str] = set()
+        merged_from: Set[str] = set(order[1:])
+        for m in order:
+            attrs = graph.nodes[m]
+            if isinstance(attrs.get("chunk_ids"), list):
+                chunk_ids.update(attrs["chunk_ids"])
+            merged_from.update(attrs.get("merged_from") or [])
             for key, value in attrs.items():
                 if key not in merged and value is not None:
                     merged[key] = value
-
-        # Set consolidated chunk_ids
-        if all_chunk_ids:
-            merged["chunk_ids"] = sorted(list(all_chunk_ids))
-
+        if chunk_ids:
+            merged["chunk_ids"] = sorted(chunk_ids)
+        merged["merged_from"] = sorted(merged_from)
         return merged
