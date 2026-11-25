@@ -456,9 +456,10 @@ class EntityConsolidator:
         return groups
 
     def _groups_of(self, ids: List[str], pinned: Set[str]) -> List[Set[str]]:
-        """The same groups as computing ratio() for every pair, faster: one matcher per seed (seq2 is cached) and
-        the two cheap upper bounds of ratio() (lengths, then character counts) before the full ratio, so a pair
-        is skipped only when it cannot reach the threshold."""
+        """The same groups as _calculate_similarity(seed, other) >= threshold for every pair (seed first: ratio()
+        is not symmetric), faster: one matcher per seed with seq1 = seed, and the two cheap upper bounds of ratio()
+        on that same matcher (lengths, then character counts) before the full ratio, so a pair is skipped only when
+        it cannot reach the threshold."""
         t = self.similarity_threshold
         names = [_norm(i) for i in ids]
         numbers = [_DIGIT_RUNS.findall(i) for i in ids]
@@ -470,11 +471,11 @@ class EntityConsolidator:
                 continue
             claimed[i] = True
             group, has_pin = {seed}, seed in pinned
-            matcher.set_seq2(names[i])
+            matcher.set_seq1(names[i])
             for j in range(i + 1, len(ids)):
                 if claimed[j] or numbers[j] != numbers[i] or (has_pin and ids[j] in pinned):
                     continue
-                matcher.set_seq1(names[j])
+                matcher.set_seq2(names[j])
                 if matcher.real_quick_ratio() >= t and matcher.quick_ratio() >= t and matcher.ratio() >= t:
                     group.add(ids[j])
                     claimed[j] = True
