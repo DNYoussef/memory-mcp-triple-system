@@ -150,7 +150,7 @@ def _reference_groups(graph, t):
             group = {seed}
             for other in ids[i + 1:]:
                 if (other not in claimed and re.findall(r"\d+", other) == re.findall(r"\d+", seed)
-                        and SequenceMatcher(None, norm(other), norm(seed)).ratio() >= t):
+                        and SequenceMatcher(None, norm(seed), norm(other)).ratio() >= t):  # seed first, as the old rule
                     group.add(other)
             claimed |= group
             if len(group) > 1:
@@ -170,6 +170,59 @@ def test_pruned_search_finds_exactly_the_all_pairs_groups():
     want = _reference_groups(g, 0.85)
     assert len(want) > 20
     assert EntityConsolidator(0.85).find_duplicate_entities(g) == want
+
+
+def test_similarity_is_seed_first_as_the_old_rule():
+    """SequenceMatcher is not symmetric. The old rule scored _calculate_similarity(seed, other): this pair is 0.8
+    seed-first (rejected at 0.85) and 0.9 the other way round (Keel F2)."""
+    seed, other = "aaabdcbaba", "aaabdcbbda"
+    c = EntityConsolidator(0.85)
+    assert c._calculate_similarity(seed, other) < 0.85 <= c._calculate_similarity(other, seed)
+    g = nx.DiGraph()
+    _entity(g, seed)
+    _entity(g, other)
+    assert c.find_duplicate_entities(g) == []
+
+
+def test_an_absorbed_nodes_outgoing_edge_is_repointed():
+    """The absorbed node carries the only outgoing edge (Assayer LOW 1)."""
+    g = nx.DiGraph()
+    _chunk(g, "chunk_a")
+    _chunk(g, "chunk_b")
+    _entity(g, "acme_corp")
+    _entity(g, "acme_corps")
+    _entity(g, "unrelated")
+    g.add_edge("chunk_a", "acme_corp", type="mentions", metadata={})
+    g.add_edge("chunk_b", "acme_corp", type="mentions", metadata={})  # degree 2: acme_corp is the canonical
+    g.add_edge("acme_corps", "unrelated", type="belongs_to", metadata={"why": "outgoing"})
+    EntityConsolidator(0.85).consolidate_all(g)
+    assert "acme_corps" not in g
+    assert g.edges["acme_corp", "unrelated"] == {"type": "belongs_to", "metadata": {"why": "outgoing"}}
+
+
+def test_merged_from_never_lists_the_canonical_itself():
+    """A once-absorbed name re-ingested with more edges absorbs its former canonical (Assayer LOW 2)."""
+    g = nx.DiGraph()
+    _entity(g, "acme_corp", merged_from=["acme_corps"])
+    _entity(g, "acme_corps")
+    for c in ("chunk_a", "chunk_b"):
+        _chunk(g, c)
+        g.add_edge(c, "acme_corps", type="mentions", metadata={})
+    EntityConsolidator(0.85).consolidate_all(g)
+    assert g.nodes["acme_corps"]["merged_from"] == ["acme_corp"]
+
+
+def test_entity_type_none_and_the_string_none_sort_apart():
+    """Block order must not depend on insertion order when one entity_type is None and another is "None"."""
+    def build(kinds):
+        g = nx.DiGraph()
+        for kind in kinds:
+            stem = "nil" if kind is None else "str"
+            _entity(g, f"acme_corp_{stem}", kind)
+            _entity(g, f"acme_corps_{stem}", kind)
+        return g
+    c = EntityConsolidator(0.85)
+    assert c.find_duplicate_entities(build([None, "None"])) == c.find_duplicate_entities(build(["None", None]))
 
 
 # ------------------------------------------------------------------ GraphService: saved, or taken back
@@ -216,6 +269,95 @@ def test_failed_save_is_an_error_and_is_taken_back(tmp_path, monkeypatch):
     with pytest.raises(RuntimeError, match="save failed"):
         svc.consolidate_entities(EntityConsolidator(0.85))
     assert svc.graph is graph_obj and nx.node_link_data(svc.graph) == before
+    assert _disk(tmp_path) == disk
+
+
+def _state(svc):
+    return json.dumps(nx.node_link_data(svc.graph), sort_keys=True, default=str), dict(svc.graph.graph)
+
+
+def test_a_fault_in_the_second_group_leaves_memory_disk_and_dirty_unchanged(tmp_path, monkeypatch):
+    """Keel F1: the first group merged, the second raised; nothing of the first may survive."""
+    svc = _service(tmp_path)
+    svc.graph.graph["origin"] = "test"
+    svc._persistence.mark_dirty()  # an unsaved change already pending: it must stay pending
+    disk, before = _disk(tmp_path), _state(svc)
+    c = EntityConsolidator(0.85)
+    real, calls = c.merge_entities, []
+
+    def second_fails(*args):
+        calls.append(1)
+        if len(calls) == 2:
+            raise RuntimeError("SECOND_GROUP_FAILURE")
+        return real(*args)
+    monkeypatch.setattr(c, "merge_entities", second_fails)
+    with pytest.raises(RuntimeError, match="SECOND_GROUP_FAILURE"):
+        svc.consolidate_entities(c)
+    assert len(calls) == 2
+    assert _state(svc) == before, "PARTIAL_MERGE_STATE_SURVIVES_EXCEPTION"
+    assert svc._persistence._dirty is True and _disk(tmp_path) == disk
+
+
+def test_a_reader_during_a_slow_save_sees_the_old_graph(tmp_path, monkeypatch):
+    """Assayer MED 2: unlocked readers must never see unsaved merges (nor an emptied graph)."""
+    svc = _service(tmp_path)
+    nodes_before = set(svc.graph)
+    real_save, in_save, seen = svc._persistence.save, threading.Event(), {}
+
+    def reader():
+        in_save.wait(10)
+        seen["nodes"] = set(svc.graph)
+
+    def slow_save(*a, **k):
+        in_save.set()
+        t.join(10)
+        return real_save(*a, **k)
+    t = threading.Thread(target=reader)
+    t.start()
+    monkeypatch.setattr(svc._persistence, "save", slow_save)
+    result = svc.consolidate_entities(EntityConsolidator(0.85))
+    assert result["saved"] is True and seen["nodes"] == nodes_before
+    assert set(svc.graph) != nodes_before  # after the save the merged graph is live
+
+
+def test_a_query_engine_made_before_consolidation_sees_the_saved_graph(tmp_path):
+    """The merged graph is swapped in whole; long-lived holders (GraphQueryEngine) must follow the service."""
+    from src.services.graph_query_engine import GraphQueryEngine
+    svc = _service(tmp_path)
+    engine = GraphQueryEngine(svc)
+    svc.consolidate_entities(EntityConsolidator(0.85))
+    assert engine.graph is svc.graph
+
+
+def _multigraph_service(tmp_path):
+    g = nx.MultiDiGraph()
+    _entity(g, "acme_corp")
+    _entity(g, "acme_corps")
+    _chunk(g, "outside")
+    g.add_edge("outside", "acme_corps", key="one", type="mentions", metadata={"a": 1})
+    g.add_edge("outside", "acme_corps", key="two", type="related_to", metadata={"b": 2})
+    (tmp_path / "graph.json").write_text(json.dumps(nx.node_link_data(g)))
+    svc = GraphService(data_dir=str(tmp_path))
+    assert svc.load_graph() and svc.graph.is_multigraph()
+    return svc
+
+
+def test_a_multi_edge_graph_is_refused_before_any_change(tmp_path):
+    """Keel F3: load_graph accepts MultiDiGraph JSON; keyed edge transfer is not built, so it is refused."""
+    svc = _multigraph_service(tmp_path)
+    disk, before = _disk(tmp_path), _state(svc)
+    with pytest.raises(RuntimeError, match="multi-edge"):
+        svc.consolidate_entities(EntityConsolidator(0.85))
+    assert _state(svc) == before and _disk(tmp_path) == disk
+
+
+def test_http_refuses_a_multi_edge_graph(tmp_path, monkeypatch):
+    svc = _multigraph_service(tmp_path)
+    _wire(monkeypatch, svc)
+    disk = _disk(tmp_path)
+    with pytest.raises(HTTPException) as e:
+        asyncio.run(h.consolidate_entities())
+    assert e.value.status_code == 500 and "multi-edge" in e.value.detail and "Refused" in e.value.detail
     assert _disk(tmp_path) == disk
 
 
