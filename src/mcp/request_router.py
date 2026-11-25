@@ -317,6 +317,7 @@ def _get_ingestion_service(tool: "NexusSearchTool"):
         event_log=getattr(tool, "event_log", None),
         chunker=getattr(vector_tool, "chunker", None),
         kv_store=getattr(tool, "kv_store", None),
+        entity_fault=getattr(tool, "entity_service_error", None),
     )
     setattr(tool, "_ingestion_service", service)
     return service
@@ -654,6 +655,9 @@ def handle_lifecycle_status(
     fault = _graph_load_error(tool)
     if fault:
         stats = {**stats, "graph": {"status": "faulted", "error": fault}}
+    entity_fault = getattr(tool, "entity_service_error", None)  # K8 r3: stores are refused while it lasts
+    if entity_fault:
+        stats = {**stats, "entity_extraction": {"status": "faulted", "error": entity_fault}}
     return _text_result(json.dumps(stats), bool(stats.get("error")))
 
 

@@ -3,10 +3,16 @@
 The real wiring (NexusSearchTool) boots on a temp data dir with a faulted graph.json. A store is refused with the
 graph load fault named before anything is written (graph.json unchanged, no plan, no vector row), whether or not the
 entity extractor could start; after a valid graph.json is restored and the worker restarts, the same store succeeds
-with its graph effects and HippoRAG task recall works. A fixture embedder and a stub entity extractor stand in for
-the models; nothing is loaded.
+with its graph effects and HippoRAG task recall works. A refused store pays no embedding (K8 r3).
+
+K8 r3 (David, 2026-11-24, Q6): while the entity extractor failed to start, a new store is refused the same way (the
+fault named, nothing written) and lifecycle_status names the fault; a repeat of a note already stored is unaffected;
+after a restart with the extractor working the same store succeeds with its graph effects. Only a caller that opts
+in (store_without_graph=True, never the production wiring) stores without graph links. A fixture embedder and a
+stub entity extractor stand in for the models; nothing is loaded.
 """
 import json
+from pathlib import Path
 
 import pytest
 
@@ -17,6 +23,7 @@ from src.services.graph_service import GraphService
 WIDTH = 8
 META = {"project": ["alpha"], "who": "unit:k8", "why": "boot graph fault", "bead": "lane-k8"}
 TEXT = "Alice keeps the boot-time graph fault observation."
+ENCODED = []  # every text any fixture embedder was asked to encode
 
 
 class Embedder:
@@ -25,6 +32,7 @@ class Embedder:
                      "normalization": "none", "truncation": "none", "prompt_name": "document"}
 
     def encode(self, texts):
+        ENCODED.extend(texts)
         return [[0.5] * WIDTH for _ in texts]
 
 
@@ -47,6 +55,7 @@ def env(tmp_path, monkeypatch):
     monkeypatch.setattr(ep, "_shared", None)  # no pinned model in this process
     monkeypatch.setattr(ep, "DocumentEmbedder", Embedder)  # the router's ingestion wiring gets the fixture
     monkeypatch.setattr(service_wiring, "EntityService", Entities)
+    ENCODED.clear()
     return tmp_path
 
 
@@ -81,6 +90,7 @@ def assert_refused(tool, env, graph, before):
     assert (graph.read_bytes() if graph.exists() else None) == before
     assert list(env.rglob("*.plan.json")) == []  # no plan frozen without its graph effects
     assert rows(tool) == 0  # and no vector row written for a refused store
+    assert ENCODED == []  # r3 (Assayer LOW 1): refused before chunking or embedding
 
 
 def test_graph_load_fault_at_boot_refuses_the_store_until_restart(env):
@@ -138,13 +148,46 @@ def test_every_graph_fault_shape_refuses_the_store_before_any_write(env, monkeyp
     assert_refused(tool, env, graph, graph.read_bytes() if graph.exists() else None)
 
 
-def test_healthy_graph_without_entity_extraction_stores_vector_only(env, monkeypatch):
+def test_entity_extractor_fault_at_boot_refuses_the_store_until_restart(env, monkeypatch):
     monkeypatch.setattr(service_wiring, "EntityService", no_entities)
     graph = seed_graph(env)
     good = graph.read_bytes()
     tool = boot()
     assert tool.entity_service is None
     reply = store(tool)
-    assert reply["isError"] is False and reply["content"][0]["text"].startswith("Stored memory: "), reply
-    assert rows(tool) == 1 and len(list(env.rglob("*.plan.json"))) == 1
-    assert graph.read_bytes() == good  # no graph effects without an extractor
+    text = reply["content"][0]["text"]
+    assert reply["isError"] is True, reply
+    assert "Stored memory" not in text and "Entity extraction failed to start" in text, text
+    assert "unit: entity extractor unavailable" in text and "nothing was written" in text, text
+    assert graph.read_bytes() == good and list(env.rglob("*.plan.json")) == [] and rows(tool) == 0
+    assert ENCODED == []  # refused before chunking or embedding
+    status = json.loads(request_router.handle_lifecycle_status({}, tool)["content"][0]["text"])
+    assert status["entity_extraction"]["status"] == "faulted", status
+    assert "unit: entity extractor unavailable" in status["entity_extraction"]["error"], status
+
+    monkeypatch.setattr(service_wiring, "EntityService", Entities)  # the extractor is fixed
+    tool = boot()  # restart
+    assert "entity_extraction" not in request_router.handle_lifecycle_status({}, tool)["content"][0]["text"]
+    reply = store(tool)
+    assert reply["isError"] is False and "already stored" not in reply["content"][0]["text"], reply
+    data = json.loads(graph.read_bytes())
+    assert "entity:k8" in {n["id"] for n in data["nodes"]}
+    assert any(e["target"] == "entity:k8" for e in data.get("links", data.get("edges", [])))
+
+
+def test_entity_extractor_fault_leaves_a_stored_note_repeatable(env, monkeypatch):
+    seed_graph(env)
+    tool = boot()
+    assert store(tool)["isError"] is False
+    count, graph = rows(tool), (env / "graph.json").read_bytes()
+    monkeypatch.setattr(service_wiring, "EntityService", no_entities)
+    tool = boot()  # restart with the extractor broken
+    reply = store(tool)
+    assert reply["isError"] is False and "already stored" in reply["content"][0]["text"], reply
+    assert rows(tool) == count and (env / "graph.json").read_bytes() == graph  # the repeat wrote nothing
+
+
+def test_store_without_graph_is_an_opt_in_the_production_wiring_never_makes():
+    src = Path(__file__).resolve().parents[2] / "src"
+    using = sorted(p.name for p in src.rglob("*.py") if "store_without_graph" in p.read_text(encoding="utf-8"))
+    assert using == ["memory_ingestion_service.py"], using
