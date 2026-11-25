@@ -10,6 +10,7 @@ the reply reports what was saved (a failed save is an error and is taken back).
 import asyncio
 import json
 import random
+import re
 import threading
 from difflib import SequenceMatcher
 
@@ -116,8 +117,25 @@ def test_entity_a_v2_receipt_points_at_is_never_merged_away():
     assert set(g.successors("mc2:aaa")) == {"widget_factori"} and set(g.successors("mc2:bbb")) == {"widget_factorys"}
 
 
+def test_numbers_must_match_but_name_variants_still_merge():
+    """David 2026-11-24 22:45 ET: never merge two entities whose ordered digit runs differ."""
+    g = nx.DiGraph()
+    _entity(g, "2026-11-20", "DATE")
+    _entity(g, "2026-11-21", "DATE")  # ratio 0.9: the name rule alone folds two different days
+    _entity(g, "$12,500_million", "MONEY")
+    _entity(g, "$12,600_million", "MONEY")  # ratio 0.93: two different amounts
+    _entity(g, "acme_corp_2026")
+    _entity(g, "acme_corps_2026")  # same number, a name variant: still merges
+    _entity(g, "rule_10_2026", "LAW")
+    _entity(g, "rule_2026_10", "LAW")  # same digits, other order: different
+    c = EntityConsolidator(0.85)
+    assert c._calculate_similarity("2026-11-20", "2026-11-21") >= 0.85  # the pair is a name-rule match
+    assert c._calculate_similarity("$12,500_million", "$12,600_million") >= 0.85
+    assert c.find_duplicate_entities(g) == [{"acme_corp_2026", "acme_corps_2026"}]
+
+
 def _reference_groups(graph, t):
-    """The plain all-pairs greedy rule, no pruning: what the fast path must reproduce exactly."""
+    """All-pairs greedy rule, numbers must match, no pruning: what the fast path must reproduce exactly."""
     norm = lambda s: s.lower().replace("_", " ").strip()  # noqa: E731
     blocks = {}
     for n, a in graph.nodes(data=True):
@@ -131,7 +149,8 @@ def _reference_groups(graph, t):
                 continue
             group = {seed}
             for other in ids[i + 1:]:
-                if other not in claimed and SequenceMatcher(None, norm(other), norm(seed)).ratio() >= t:
+                if (other not in claimed and re.findall(r"\d+", other) == re.findall(r"\d+", seed)
+                        and SequenceMatcher(None, norm(other), norm(seed)).ratio() >= t):
                     group.add(other)
             claimed |= group
             if len(group) > 1:
