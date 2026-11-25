@@ -409,6 +409,9 @@ class EntityService:
 # A v2 note's chunk node (idem_v2.chunk_ids). Its receipt names the nodes its edges point at; a repeat of the note
 # verifies they still exist, so those entities are never merged away (they may absorb others).
 V2_CHUNK_PREFIX = "mc2:"
+# Numbers must match (David, 2026-11-24): two names whose ordered digit runs differ are different dates, amounts or
+# counts however alike they read, so they are never merged.
+_DIGIT_RUNS = re.compile(r"\d+")
 
 
 def _norm(name: str) -> str:
@@ -420,8 +423,9 @@ class EntityConsolidator:
     Merge near-duplicate entity nodes of the knowledge graph.
 
     Two entity nodes (type "entity") of the same entity_type are duplicates when their normalized ids are at least
-    similarity_threshold alike (difflib.SequenceMatcher ratio). Chunk, note and concept nodes are never merged, nor
-    entities of different entity_types. Deterministic: ids are visited in sorted order and ties break by id.
+    similarity_threshold alike (difflib.SequenceMatcher ratio) and their ordered digit runs are equal. Chunk, note
+    and concept nodes are never merged, nor entities of different entity_types. Deterministic: ids are visited in
+    sorted order and ties break by id.
     """
 
     def __init__(self, similarity_threshold: float = 0.85):
@@ -457,6 +461,7 @@ class EntityConsolidator:
         is skipped only when it cannot reach the threshold."""
         t = self.similarity_threshold
         names = [_norm(i) for i in ids]
+        numbers = [_DIGIT_RUNS.findall(i) for i in ids]
         claimed = [False] * len(ids)
         matcher = SequenceMatcher(None)
         groups: List[Set[str]] = []
@@ -467,7 +472,7 @@ class EntityConsolidator:
             group, has_pin = {seed}, seed in pinned
             matcher.set_seq2(names[i])
             for j in range(i + 1, len(ids)):
-                if claimed[j] or (has_pin and ids[j] in pinned):
+                if claimed[j] or numbers[j] != numbers[i] or (has_pin and ids[j] in pinned):
                     continue
                 matcher.set_seq1(names[j])
                 if matcher.real_quick_ratio() >= t and matcher.quick_ratio() >= t and matcher.ratio() >= t:
