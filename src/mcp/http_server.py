@@ -460,7 +460,10 @@ def _refresh_bayesian_network(graph: Any) -> bool:
 
 
 def get_nexus_processor() -> NexusProcessor:
-    """Lazy initialize NexusProcessor with all tiers."""
+    """Lazy initialize NexusProcessor with all tiers. The processor is published under the graph write lock, which
+    consolidate_entities holds from merge to network refresh: consolidation either finds the processor and refreshes
+    its network, or finds none, and then the publish below sees the replaced graph and rebuilds the network from it.
+    Lock order: _nexus_lock, then the graph write lock (consolidation never takes _nexus_lock)."""
     global _nexus_processor
     if _nexus_processor is None:
         with _nexus_lock:
@@ -469,8 +472,9 @@ def get_nexus_processor() -> NexusProcessor:
                 graph_query_engine = get_graph_query_engine()
 
                 probabilistic_engine = None
+                graph = graph_service.graph  # built from outside the write lock; checked again at publication
                 if NetworkBuilder is not None and ProbabilisticQueryEngine is not None:
-                    bayesian_network = _build_bayesian_network(graph_service.graph)
+                    bayesian_network = _build_bayesian_network(graph)
                     probabilistic_engine = ProbabilisticQueryEngine(
                         timeout_seconds=1.0, network=bayesian_network
                     )
@@ -479,12 +483,16 @@ def get_nexus_processor() -> NexusProcessor:
                         "Bayesian layer unavailable (torch/pgmpy not installed)"
                     )
 
-                _nexus_processor = NexusProcessor(
+                processor = NexusProcessor(
                     vector_indexer=get_indexer(),
                     graph_query_engine=graph_query_engine,
                     probabilistic_query_engine=probabilistic_engine,
                     embedding_pipeline=get_embedder(),
                 )
+                with graph_service.write_lock:
+                    if probabilistic_engine is not None and graph_service.graph is not graph:
+                        probabilistic_engine.set_network(_build_bayesian_network(graph_service.graph))
+                    _nexus_processor = processor
     return _nexus_processor
 
 
