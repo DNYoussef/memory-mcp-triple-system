@@ -450,7 +450,7 @@ class EntityConsolidator:
             if attrs.get("type") == GraphService.NODE_TYPE_ENTITY and isinstance(node, str):
                 blocks.setdefault(attrs.get("entity_type"), []).append(node)
         groups: List[Set[str]] = []
-        for kind in sorted(blocks, key=str):
+        for kind in sorted(blocks, key=lambda k: (type(k).__name__, str(k))):  # None and "None" stay apart
             groups.extend(self._groups_of(sorted(blocks[kind]), pinned))
         logger.info(f"Found {len(groups)} duplicate entity groups")
         return groups
@@ -564,5 +564,6 @@ class EntityConsolidator:
                     merged[key] = value
         if chunk_ids:
             merged["chunk_ids"] = sorted(chunk_ids)
+        merged_from.discard(canonical)  # it may once have been absorbed into a member it now absorbs
         merged["merged_from"] = sorted(merged_from)
         return merged
