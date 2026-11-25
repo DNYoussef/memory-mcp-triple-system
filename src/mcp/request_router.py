@@ -339,40 +339,43 @@ def _store_entities_to_graph(
         if not entities:
             return 0
 
-        tool.graph_service.add_chunk_node(
-            chunk_id,
-            {
-                "text": text[:500],
-                "file_path": metadata.get("key", "manual_entry"),
-                "timestamp": metadata.get("timestamp"),
-            },
-        )
-
-        entities_added = 0
-        for ent in entities:
-            entity_id = ent["text"].lower().replace(" ", "_")
-            tool.graph_service.add_entity_node(
-                entity_id,
-                ent["type"],
-                {"text": ent["text"], "start": ent["start"], "end": ent["end"]},
-            )
-            tool.graph_service.add_relationship(
+        # One chunk with its entities, edges and save as one write: a consolidation swap (it holds this lock from
+        # its copy to its swap) can neither drop part of it nor absorb an entity between its node and its edge.
+        with tool.graph_service.write_lock:
+            tool.graph_service.add_chunk_node(
                 chunk_id,
-                GraphService.EDGE_MENTIONS,
-                entity_id,
                 {
-                    "entity_type": ent["type"],
-                    "position": ent["start"],
-                    "confidence": 0.8,
+                    "text": text[:500],
+                    "file_path": metadata.get("key", "manual_entry"),
+                    "timestamp": metadata.get("timestamp"),
                 },
             )
-            try:
-                tool.graph_service.link_similar_entities(entity_id, embedder=embedder)
-            except Exception:
-                pass
-            entities_added += 1
 
-        tool.graph_service.save_graph()
+            entities_added = 0
+            for ent in entities:
+                entity_id = ent["text"].lower().replace(" ", "_")
+                tool.graph_service.add_entity_node(
+                    entity_id,
+                    ent["type"],
+                    {"text": ent["text"], "start": ent["start"], "end": ent["end"]},
+                )
+                tool.graph_service.add_relationship(
+                    chunk_id,
+                    GraphService.EDGE_MENTIONS,
+                    entity_id,
+                    {
+                        "entity_type": ent["type"],
+                        "position": ent["start"],
+                        "confidence": 0.8,
+                    },
+                )
+                try:
+                    tool.graph_service.link_similar_entities(entity_id, embedder=embedder)
+                except Exception:
+                    pass
+                entities_added += 1
+
+            tool.graph_service.save_graph()
         return entities_added
     except Exception as exc:
         logger.error("graph store failed: %s", exc, exc_info=True)

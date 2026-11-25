@@ -16,6 +16,8 @@ NASA Rule 10 Compliant: All functions <=60 LOC
 Cohesion: HIGH (facade pattern - coordinates focused components)
 """
 
+import functools
+import threading
 from pathlib import Path
 from typing import List, Dict, Any, Optional
 import networkx as nx
@@ -27,6 +29,16 @@ from .graph_edge_manager import GraphEdgeManager
 from .graph_query_service import GraphQueryService
 from .graph_persistence import GraphPersistence
 from ..indexing.embedding_pipeline import DOCUMENT, ENTITY_LINK_THRESHOLD
+
+
+def _writes(method):
+    """Run a graph mutation, save or load under the service's write_lock. consolidate_entities holds that lock from
+    its copy to its swap, so no write lands on a graph about to be replaced and no save interleaves the swap."""
+    @functools.wraps(method)
+    def run(self, *args, **kwargs):
+        with self.write_lock:
+            return method(self, *args, **kwargs)
+    return run
 
 
 class GraphService:
@@ -78,6 +90,10 @@ class GraphService:
         self._edge_manager = GraphEdgeManager(self.graph)
         self._query_service = GraphQueryService(self.graph)
         self._persistence = GraphPersistence(self.graph, self.data_dir)
+        # Every mutation, save, load and consolidation holds this (re-entrant). A caller making several writes that
+        # belong together (one chunk with its entities and edges) may hold it across them. Lock order: the data
+        # folder's write lock (vector_indexer.write_lock), then this, then the persistence lock.
+        self.write_lock = threading.RLock()
 
         logger.info("GraphService initialized")
 
@@ -88,9 +104,11 @@ class GraphService:
         return result
 
     # Node operations (delegate to GraphNodeManager)
+    @_writes
     def add_chunk_node(self, chunk_id: str, metadata: Optional[Dict] = None) -> bool:
         return self._mutate(self._node_manager.add_chunk(chunk_id, metadata))
 
+    @_writes
     def add_entity_node(
         self, entity_id: str, entity_type: str, metadata: Optional[Dict] = None
     ) -> bool:
@@ -98,6 +116,7 @@ class GraphService:
             self._node_manager.add_entity(entity_id, entity_type, metadata)
         )
 
+    @_writes
     def add_entity(
         self, entity_id: str, entity_type: str, metadata: Optional[Dict] = None
     ) -> bool:
@@ -108,6 +127,7 @@ class GraphService:
     def get_node(self, node_id: str) -> Optional[Dict[str, Any]]:
         return self._node_manager.get_node(node_id)
 
+    @_writes
     def remove_node(self, node_id: str) -> bool:
         return self._mutate(self._node_manager.remove_node(node_id))
 
@@ -116,10 +136,12 @@ class GraphService:
         return self._node_manager.get_node_count()
 
     # Bayesian node operations (delegate to GraphNodeManager)
+    @_writes
     def increment_node_frequency(self, node_id: str) -> bool:
         """Increment frequency counter when node is accessed."""
         return self._mutate(self._node_manager.increment_frequency(node_id))
 
+    @_writes
     def update_node_importance(
         self, node_id: str, explicit_weight: float = 0.5
     ) -> bool:
@@ -128,6 +150,7 @@ class GraphService:
             self._node_manager.update_importance(node_id, explicit_weight)
         )
 
+    @_writes
     def update_node_decay_score(self, node_id: str) -> bool:
         """Update decay score based on time since last access."""
         return self._mutate(self._node_manager.update_decay_score(node_id))
@@ -141,6 +164,7 @@ class GraphService:
         )
 
     # Edge operations (delegate to GraphEdgeManager)
+    @_writes
     def add_relationship(
         self,
         source: str,
@@ -162,6 +186,7 @@ class GraphService:
             )
         )
 
+    @_writes
     def remove_edge(self, source: str, target: str) -> bool:
         return self._mutate(self._edge_manager.remove_edge(source, target))
 
@@ -175,6 +200,7 @@ class GraphService:
         return self._edge_manager.get_edge_count()
 
     # Bayesian edge operations (delegate to GraphEdgeManager)
+    @_writes
     def update_edge_confidence(
         self,
         source: str,
@@ -189,6 +215,7 @@ class GraphService:
             )
         )
 
+    @_writes
     def increment_edge_frequency(self, source: str, target: str) -> bool:
         """Increment frequency counter when edge is observed."""
         return self._mutate(self._edge_manager.increment_frequency(source, target))
@@ -201,6 +228,7 @@ class GraphService:
             min_confidence, max_confidence
         )
 
+    @_writes
     def update_edge_from_bayesian(
         self,
         source: str,
@@ -258,9 +286,11 @@ class GraphService:
         if self._persistence.load_error:
             raise RuntimeError(self._persistence.load_error)
 
+    @_writes
     def save_graph(self, file_path: Optional[Path] = None, force: bool = False) -> bool:
         return self._persistence.save(file_path, force=force)
 
+    @_writes
     def load_graph(self, file_path: Optional[Path] = None) -> bool:
         loaded = self._persistence.load(file_path)
         if loaded is not None:
@@ -273,9 +303,11 @@ class GraphService:
             return True
         return False
 
+    @_writes
     def consolidate_entities(self, consolidator: Any) -> Dict[str, Any]:
         """Merge duplicate entities (consolidator.consolidate_all) and save graph.json. The caller holds the data
-        folder's write lock. Refused (RuntimeError, nothing merged) when the graph failed to load. The merge and the
+        folder's write lock; this holds the service's write_lock throughout, so every other graph write and save
+        waits for the swap. Refused (RuntimeError, nothing merged) when the graph failed to load. The merge and the
         save run on a working copy; only a saved copy is swapped in as the live graph. Any exception before that
         (in a merge, in the save) leaves the live graph, its attributes, its dirty flag and graph.json as they were,
         and readers never see unsaved merges."""
@@ -287,14 +319,15 @@ class GraphService:
                       edges_before=live.number_of_edges(), edges_after=work.number_of_edges(), saved=False)
         if not result["entities_merged"]:
             return result
-        try:
-            saved, why = self._persistence.save(force=True, graph=work), "save returned False"
-        except Exception as e:
-            saved, why = False, str(e)
-        if not saved:
-            raise RuntimeError(f"graph save failed ({why}); none of the {result['entities_merged']} entity merges "
-                               f"was kept, the graph is as it was")
-        self._adopt(work)
+        with self._persistence._lock:  # save and swap as one step: no save of the old graph between them
+            try:
+                saved, why = self._persistence.save(force=True, graph=work), "save returned False"
+            except Exception as e:
+                saved, why = False, str(e)
+            if not saved:
+                raise RuntimeError(f"graph save failed ({why}); none of the {result['entities_merged']} entity "
+                                   f"merges was kept, the graph is as it was")
+            self._adopt(work)
         result["saved"] = True
         return result
 
@@ -302,15 +335,17 @@ class GraphService:
         """Make graph the live graph. The save above already wrote it, so the persistence object (its lock, its
         clean flag) is kept and only pointed at it. Readers holding the old object keep a consistent old graph."""
         managers = GraphNodeManager(graph), GraphEdgeManager(graph), GraphQueryService(graph)
-        self._node_manager, self._edge_manager, self._query_service = managers
-        self._persistence.graph = graph
-        self.graph = graph
+        with self._persistence._lock:
+            self._node_manager, self._edge_manager, self._query_service = managers
+            self._persistence.graph = graph
+            self.graph = graph
 
     def get_graph(self) -> nx.DiGraph:
         """Return underlying NetworkX graph."""
         self.ensure_loaded()
         return self.graph
 
+    @_writes
     def link_similar_entities(
         self,
         entity_id: str,
