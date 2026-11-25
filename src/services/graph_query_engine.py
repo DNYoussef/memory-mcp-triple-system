@@ -12,6 +12,7 @@ See: ppr_algorithms.py
 
 from typing import List, Dict, Tuple, Optional, Any
 from collections import deque
+import contextlib
 import functools
 import threading
 from dataclasses import dataclass, field
@@ -28,13 +29,8 @@ def _one_graph(method):
     the query cannot mix generations; the next query reads the then live graph. Nested public calls reuse it."""
     @functools.wraps(method)
     def run(self, *args, **kwargs):
-        if self._pin.graph is not None:
+        with self.one_graph():
             return method(self, *args, **kwargs)
-        self._pin.graph = self.graph_service.graph
-        try:
-            return method(self, *args, **kwargs)
-        finally:
-            self._pin.graph = None
     return run
 
 
@@ -99,6 +95,19 @@ class GraphQueryEngine(PPRAlgorithmsMixin):
     @graph.setter
     def graph(self, graph: nx.DiGraph) -> None:
         self._graph = graph
+
+    @contextlib.contextmanager
+    def one_graph(self):
+        """Pin, for this thread, the service's live graph across everything inside the block (a compound request of
+        several queries); yields it. Inside an outer pin it reuses that graph; the outermost block releases it."""
+        if self._pin.graph is not None:
+            yield self._pin.graph
+            return
+        self._pin.graph = self.graph_service.graph
+        try:
+            yield self._pin.graph
+        finally:
+            self._pin.graph = None
 
     @_one_graph
     def personalized_pagerank(
