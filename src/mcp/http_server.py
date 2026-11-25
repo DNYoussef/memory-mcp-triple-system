@@ -185,6 +185,7 @@ _lifecycle_scheduler: Optional[LifecycleScheduler] = None
 _unified_router: Optional[UnifiedRetrievalRouter] = None
 _beads_bridge: Optional[BeadsBridge] = None
 _entity_service: Optional[Any] = None  # EntityService (lazy import)
+_entity_service_error: Optional[str] = None  # K8 r4: why EntityService failed; stores refused until restart
 _classifier: Optional[Any] = None  # HotColdClassifier (lazy import)
 _ingestion_service: Optional[Any] = None  # MemoryIngestionService (lazy import)
 
@@ -205,18 +206,19 @@ _ingestion_lock = threading.Lock()
 
 
 def get_entity_service():
-    """Lazy initialize EntityService (spaCy NER)."""
-    global _entity_service
-    if _entity_service is None:
+    """Lazy initialize EntityService (spaCy NER). K8 r4: a failure is kept, not retried, until restart."""
+    global _entity_service, _entity_service_error
+    if _entity_service is None and _entity_service_error is None:
         with _entity_service_lock:
-            if _entity_service is None:
+            if _entity_service is None and _entity_service_error is None:
                 try:
                     from src.services.entity_service import EntityService
 
                     _entity_service = EntityService()
                     logger.info("EntityService initialized (spaCy NER)")
                 except Exception as e:
-                    logger.warning(f"EntityService init failed (NER disabled): {e}")
+                    _entity_service_error = f"{type(e).__name__}: {e}"
+                    logger.error(f"EntityService init failed (stores refused until restart): {_entity_service_error}")
     return _entity_service
 
 
@@ -259,11 +261,13 @@ def get_ingestion_service():
 
                 from src.services.memory_ingestion_service import MemoryIngestionService
 
+                entity_service = get_entity_service()  # before reading _entity_service_error
                 _ingestion_service = MemoryIngestionService(
                     embedder=DocumentEmbedder(get_embedder),
                     indexer=get_indexer(),
                     graph_service=get_graph_service(),
-                    entity_service=get_entity_service(),
+                    entity_service=entity_service,
+                    entity_fault=_entity_service_error,
                     classifier=get_classifier(),
                     lifecycle_manager=get_lifecycle_manager(),
                     event_log=get_event_log(),
@@ -657,7 +661,11 @@ async def lifecycle_status() -> Dict[str, Any]:
         stage_stats = (
             manager.get_stage_stats() if hasattr(manager, "get_stage_stats") else {}
         )
-        return {"stats": stage_stats}
+        result = {"stats": stage_stats}
+        get_entity_service()  # lazy, as /health does: the fault is known before the first store
+        if _entity_service_error:  # K8 r4: as stdio lifecycle_status; stores are refused while it lasts
+            result["entity_extraction"] = {"status": "faulted", "error": _entity_service_error}
+        return result
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
 
