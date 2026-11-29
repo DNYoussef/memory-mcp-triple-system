@@ -90,6 +90,9 @@ class MemoryLifecycleManager(StageTransitionsMixin, ConsolidationMixin):
 
         # 1C: v2 rows (ids mc2:...) carry receipts; their transitions go through idem_v2's redo journal and keep
         # lineage markers and generation sidecars current. Legacy rows keep the code paths below unchanged.
+        # P3 lifecycle cap (Keel F1): ordered {(stage, chunk_id): None} of attempts not yet succeeded, least
+        # recently failed first; process-local (stage_transitions ponytail note)
+        self._lifecycle_failed: Dict[tuple, None] = {}
         self._idem = None
         try:
             self._idem = idem_v2.IdemStore.for_indexer(vector_indexer, kv_store)

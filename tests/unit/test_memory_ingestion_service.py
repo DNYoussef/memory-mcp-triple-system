@@ -91,8 +91,8 @@ def test_ingest_calls_classifier(service, mock_services):
 def test_ingest_calls_lifecycle_maintenance_after_a_fresh_write_only(service, mock_services):
     service.ingest("Some text", {})
     service.ingest("Some text", {})
-    mock_services["lifecycle_manager"].demote_stale_chunks.assert_called_once()
-    mock_services["lifecycle_manager"].archive_demoted_chunks.assert_called_once()
+    mock_services["lifecycle_manager"].demote_stale_chunks.assert_called_once_with(limit=25)  # P3 cap
+    mock_services["lifecycle_manager"].archive_demoted_chunks.assert_called_once_with(limit=25)  # P3 cap
 
 
 def test_ingest_refuses_without_entity_service(mock_services):

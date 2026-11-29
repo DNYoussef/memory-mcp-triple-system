@@ -24,6 +24,7 @@ def probe(fixture) -> bool:
         "contenders": 2,
         "runs": 1,
         "safe": True,
+        "limits": [25, 25],
     }
 
 
@@ -36,10 +37,12 @@ def _planted_bad_fixture():
         "contenders": 2,
         "runs": 1,
         "safe": True,
+        "limits": [25, 25],
     }
     bad = []
     for key, value in good.items():
-        bad.append({**good, key: (not value if isinstance(value, bool) else value + 1)})
+        bad.append({**good, key: (not value if isinstance(value, bool)
+                                  else [v + 1 for v in value] if isinstance(value, list) else value + 1)})
     return bad
 
 
@@ -61,15 +64,18 @@ def _real_fixture():
         class Lifecycle:
             def __init__(self):
                 self.cleanup_calls = 0
+                self.limits = []  # P3 lifecycle cap: what the store path passes demote, then archive
 
             def cleanup_expired(self):
                 self.cleanup_calls += 1
                 return kv.cleanup_expired()
 
-            def demote_stale_chunks(self):
+            def demote_stale_chunks(self, limit=None):
+                self.limits.append(limit)
                 return 0
 
-            def archive_demoted_chunks(self):
+            def archive_demoted_chunks(self, limit=None):
+                self.limits.append(limit)
                 return 0
 
         lifecycle = Lifecycle()
@@ -80,6 +86,7 @@ def _real_fixture():
                 ("expired", "x", "2000-01-01", "2000-01-01", "2000-01-01"),
             )
         service._run_lifecycle_maintenance()
+        limits = list(lifecycle.limits)
         with closing(sqlite3.connect(db)) as con, con:
             removed = (
                 con.execute(
@@ -128,6 +135,7 @@ def _real_fixture():
         "contenders": 2,
         "runs": runs,
         "safe": safe,
+        "limits": limits,
     }
 
 
