@@ -177,6 +177,21 @@ def project_labels(stored: Any) -> List[Any]:
     return stored if isinstance(stored, list) else [stored]
 
 
+def reply_metadata(meta: Any) -> Any:
+    """A stored row's metadata as a caller sees it (owner 11-29, "String if one label"): a v2 row's project, stored
+    as a canonical JSON array, is returned as its one label, or as the sorted list of several. Any other row,
+    a legacy scalar row included, is returned as it is. A copy: the stored row is never changed."""
+    if not isinstance(meta, dict) or not INTERNAL_KEYS & meta.keys() or not isinstance(meta.get("project"), str):
+        return meta
+    try:
+        labels = json.loads(meta["project"])
+    except ValueError:
+        return meta
+    if not isinstance(labels, list) or not labels or not all(isinstance(p, str) for p in labels):
+        return meta
+    return dict(meta, project=labels[0] if len(labels) == 1 else labels)
+
+
 def identity(text: str, caller: Dict[str, Any]) -> list:
     return [VERSION, sha256(text), caller["project"], caller["who"], caller.get("when"), caller.get("bead")]
 
