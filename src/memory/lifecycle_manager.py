@@ -90,6 +90,8 @@ class MemoryLifecycleManager(StageTransitionsMixin, ConsolidationMixin):
 
         # 1C: v2 rows (ids mc2:...) carry receipts; their transitions go through idem_v2's redo journal and keep
         # lineage markers and generation sidecars current. Legacy rows keep the code paths below unchanged.
+        # P3 lifecycle cap (Keel F1): chunk id -> monotonic time before which a capped pass skips it; process-local
+        self._retry_after: Dict[str, float] = {}
         self._idem = None
         try:
             self._idem = idem_v2.IdemStore.for_indexer(vector_indexer, kv_store)

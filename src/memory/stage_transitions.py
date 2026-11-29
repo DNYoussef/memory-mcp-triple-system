@@ -7,6 +7,7 @@ NASA Rule 10 Compliant: All functions <=60 LOC
 
 from typing import Dict, Optional
 import json
+import time
 from datetime import datetime, timedelta
 from loguru import logger
 
@@ -14,10 +15,18 @@ from ._mutation_lock import guarded_mutation
 from ..stores import durable_ack, idem_v2
 
 
-def _oldest_first(ids, metadatas, field: str, limit: Optional[int]):
-    """Indices of ids, oldest `field` first (ties by id), at most `limit` (None: all). P3 (owner 11-29): a capped
-    pass works the oldest of a backlog first, so repeated passes drain it and no chunk starves."""
-    return sorted(range(len(ids)), key=lambda i: ((metadatas[i] or {}).get(field, 0), ids[i]))[:limit]
+# ponytail: process-local retry record (MemoryLifecycleManager._retry_after), so it resets on restart, and the
+# uncapped scheduler pass ignores it and still retries every row. A row whose attempt failed is left out of capped
+# (store-path) passes for RETRY_AFTER_S, so 25 rows that keep failing cannot starve the rows behind them (Keel F1).
+# Persist it in KV if restarts ever keep a failing head in front of the tail.
+RETRY_AFTER_S = 3600.0
+
+
+def _oldest_first(ids, metadatas, field: str, limit: Optional[int], skip=frozenset()):
+    """Indices of ids not in `skip`, oldest `field` first (missing or None: 0; ties by id), at most `limit` (None:
+    all). P3 (owner 11-29): a capped pass works the oldest of a backlog first, so repeated passes drain it."""
+    keep = [i for i in range(len(ids)) if ids[i] not in skip]
+    return sorted(keep, key=lambda i: ((metadatas[i] or {}).get(field) or 0, ids[i]))[:limit]
 
 
 class StageTransitionsMixin:
@@ -30,7 +39,27 @@ class StageTransitionsMixin:
         - self.demote_threshold
         - self.archive_threshold
         - self.rehydrate_threshold
+        - self._retry_after (P3: chunk id -> monotonic time before which capped passes skip it)
     """
+
+    def _capped_skip(self, limit: Optional[int]) -> frozenset:
+        """The ids a pass with this limit leaves out: none when uncapped; when capped, those whose last attempt
+        failed less than RETRY_AFTER_S ago (expired entries are dropped). A negative limit is refused."""
+        if limit is None:
+            return frozenset()
+        if limit < 0:
+            raise ValueError(f"limit must be >= 0, got {limit}")
+        now = time.monotonic()
+        for cid in [c for c, t in self._retry_after.items() if t <= now]:
+            del self._retry_after[cid]
+        return frozenset(self._retry_after)
+
+    def _attempting(self, chunk_id: str) -> None:
+        """An attempt counts as failed until _succeeded clears it, whatever way it fails."""
+        self._retry_after[chunk_id] = time.monotonic() + RETRY_AFTER_S
+
+    def _succeeded(self, chunk_id: str) -> None:
+        self._retry_after.pop(chunk_id, None)
 
     @guarded_mutation
     def demote_stale_chunks(self, threshold_days: Optional[int] = None, limit: Optional[int] = None) -> int:
@@ -46,6 +75,7 @@ class StageTransitionsMixin:
         Returns:
             Number of chunks demoted
         """
+        skip = self._capped_skip(limit)
         threshold = threshold_days or self.demote_threshold
         cutoff = datetime.utcnow() - timedelta(days=threshold)
         cutoff_ts = cutoff.timestamp()
@@ -73,8 +103,9 @@ class StageTransitionsMixin:
 
         metadatas = stale_chunks.get("metadatas", []) or [{}] * len(chunk_ids)
         demoted = 0
-        for idx in _oldest_first(chunk_ids, metadatas, "last_accessed_ts", limit):
+        for idx in _oldest_first(chunk_ids, metadatas, "last_accessed_ts", limit, skip):
             chunk_id = chunk_ids[idx]
+            self._attempting(chunk_id)
             try:
                 _now = datetime.utcnow()
                 metadata = dict(metadatas[idx] or {})
@@ -88,6 +119,7 @@ class StageTransitionsMixin:
                 )
                 if idem_v2.is_v2(chunk_id):
                     self._v2_restage(chunk_id, "demote", "demoted", metadata)
+                    self._succeeded(chunk_id)
                     demoted += 1
                     continue
                 self.vector_indexer.collection.update(
@@ -99,6 +131,7 @@ class StageTransitionsMixin:
                 )
                 if problem:
                     raise RuntimeError(problem)
+                self._succeeded(chunk_id)
                 demoted += 1
             except Exception as e:
                 logger.error(f"Failed to demote chunk {chunk_id}: {e}")
@@ -121,6 +154,7 @@ class StageTransitionsMixin:
         Returns:
             Number of chunks archived
         """
+        skip = self._capped_skip(limit)
         threshold = threshold_days or self.archive_threshold
         old_chunks = self._query_old_demoted(threshold)
 
@@ -128,8 +162,11 @@ class StageTransitionsMixin:
             logger.info("No chunks to archive")
             return 0
 
-        order = _oldest_first(old_chunks["ids"], old_chunks["metadatas"], "demoted_at_ts", limit)
-        old_chunks = {k: [old_chunks[k][i] for i in order] for k in ("ids", "documents", "metadatas")}
+        ids = old_chunks["ids"]
+        metadatas = old_chunks.get("metadatas") or [{}] * len(ids)
+        order = _oldest_first(ids, metadatas, "demoted_at_ts", limit, skip)
+        old_chunks = {"ids": [ids[i] for i in order], "documents": [old_chunks["documents"][i] for i in order],
+                      "metadatas": [metadatas[i] for i in order]}
         archived_count = self._archive_chunks_batch(old_chunks)
 
         logger.info(
@@ -163,6 +200,7 @@ class StageTransitionsMixin:
         archived_count = 0
 
         for i, chunk_id in enumerate(old_chunks["ids"]):
+            self._attempting(chunk_id)
             full_text = old_chunks["documents"][i]
             metadata = old_chunks["metadatas"][i]
             now = datetime.utcnow()
@@ -180,6 +218,7 @@ class StageTransitionsMixin:
                     self._v2_transact("archive", {chunk_id: None},
                                       {f"archived:{chunk_id}": {"text": full_text, "metadata": metadata}},
                                       self._v2_lineage(chunk_id, metadata, "archived"), [metadata])
+                    self._succeeded(chunk_id)
                     archived_count += 1
                 except Exception as e:
                     logger.error(f"Failed to archive v2 chunk {chunk_id}: {e}")
@@ -212,6 +251,7 @@ class StageTransitionsMixin:
                 problem = durable_ack.absent_problem(self.vector_indexer, [chunk_id])
                 if problem:
                     raise RuntimeError(problem)
+                self._succeeded(chunk_id)
                 archived_count += 1
             except Exception as e:
                 logger.error(f"Failed to delete chunk {chunk_id}: {e}")
