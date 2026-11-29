@@ -5,10 +5,15 @@ Real Chroma, KV, graph and events in tmp_path; a deterministic fixture embedder 
 Round 2 (Keel F1/F2, Assayer 1/2): a row that keeps failing does not starve the rows behind it; the work bound is
 counted (attempted writes and read-backs, failures included), not timed; limit < 0, None stamps, missing
 metadatas; a capped pass over v2 rows. Wall time is measured only by work/p3-lifecap/probe.py.
+Round 3 (Keel r2 F1, Assayer r2): no expiry; rows that never failed go first, failed rows after them, least
+recently failed first, so stores an hour apart still reach the tail; an uncapped pass retries and clears a
+marked row; the record only holds current candidates.
 """
 import json
 import random
+from contextlib import contextmanager
 from datetime import datetime
+from types import SimpleNamespace
 from unittest.mock import Mock
 
 import pytest
@@ -16,6 +21,7 @@ import pytest
 from src.indexing import embedding_pipeline as ep
 from src.indexing.vector_indexer import VectorIndexer
 from src.memory.lifecycle_manager import MemoryLifecycleManager
+from src.memory import stage_transitions as st
 from src.memory.stage_transitions import _oldest_first
 from src.services.graph_service import GraphService
 from src.services.memory_ingestion_service import MemoryIngestionService
@@ -199,3 +205,103 @@ def test_capped_passes_over_v2_rows_go_oldest_first(svc):
     assert by_age("demoted", "demoted_at_ts") == longest[10:]
     assert col.get(ids=longest[:10])["ids"] == []
     assert all(json.loads(svc._kv_store.get(f"archived:{cid}"))["text"] in texts for cid in longest[:10])
+
+
+CASES = [("active", "update", "demote_stale_chunks", demoted), ("demoted", "delete", "archive_demoted_chunks", archived)]
+
+
+def failing(svc, monkeypatch, operation, blocked):
+    """Every `operation` call on a blocked id raises; returns the list of ids each call was made for."""
+    col, calls = svc._indexer.collection, []
+    real = getattr(col, operation)
+
+    def call(**kw):
+        calls.extend(kw["ids"])
+        if blocked.intersection(kw["ids"]):
+            raise RuntimeError("planted persistent row failure")
+        return real(**kw)
+    monkeypatch.setattr(col, operation, call)
+    return calls
+
+
+@pytest.mark.parametrize("stage,operation,method,inspect", CASES)
+def test_stores_an_hour_apart_do_not_starve_the_tail(svc, monkeypatch, stage, operation, method, inspect):
+    # Keel r2 F1, ported from work/keel-lifecap-audit/r2/retry-checks/tests/unit/test_retry_audit.py (red on 36aa132):
+    # the clock moves 3601 s between stores; raising=False because the fixed module needs no clock
+    ids = legacy(svc, 26, stage)
+    now = [100.0]
+    monkeypatch.setattr(st, "time", SimpleNamespace(monotonic=lambda: now[0]), raising=False)
+    calls = failing(svc, monkeypatch, operation, set(ids[:25]))
+    for n in range(3):
+        store(svc, f"Hourly maintenance note number {n}")
+        now[0] += 3601
+    assert calls.count(ids[-1]) == 1
+    assert inspect(svc, ids) == [ids[-1]], "the writable tail starved"
+
+
+@pytest.mark.parametrize("stage,operation,method,inspect", CASES)
+def test_rows_that_keep_failing_are_retried_in_turn(svc, monkeypatch, stage, operation, method, inspect):
+    ids = legacy(svc, CAP + 5, stage)
+    calls = failing(svc, monkeypatch, operation, set(ids))
+    store(svc, "The second note.")
+    assert calls == ids[:CAP]
+    store(svc, "The third note.")  # the 5 never tried come first, then the failed, least recently failed first
+    assert calls[CAP:] == ids[CAP:] + ids[:CAP - 5]
+
+
+@pytest.mark.parametrize("stage,operation,method,inspect", CASES)
+def test_an_uncapped_pass_retries_a_marked_row_and_clears_it(svc, monkeypatch, stage, operation, method, inspect):
+    ids = legacy(svc, 2, stage)
+    life, col = svc._lifecycle_manager, svc._indexer.collection
+    real = getattr(col, operation)
+    failing(svc, monkeypatch, operation, set(ids))
+    assert getattr(life, method)(limit=1) == 0
+    assert life._lifecycle_failed == {(stage, ids[0]): None}
+    monkeypatch.setattr(col, operation, real)
+    assert getattr(life, method)() == 2  # the scheduler's pass: every candidate, the marked one included
+    assert inspect(svc, ids) == ids and life._lifecycle_failed == {}
+
+
+@pytest.mark.parametrize("stage,operation,method,inspect", CASES)
+def test_the_record_holds_only_current_candidates(svc, monkeypatch, stage, operation, method, inspect):
+    ids = legacy(svc, CAP + 5, stage)
+    life, col = svc._lifecycle_manager, svc._indexer.collection
+    real_delete = col.delete
+    failing(svc, monkeypatch, operation, set(ids))
+    assert getattr(life, method)(limit=CAP) == 0
+    assert set(life._lifecycle_failed) == {(stage, i) for i in ids[:CAP]}
+    real_delete(ids=ids[:10])  # rows that left the candidate set some other way
+    assert getattr(life, method)(limit=CAP) == 0
+    left = set(col.get(ids=ids)["ids"])
+    assert {i for s, i in life._lifecycle_failed} <= left and len(life._lifecycle_failed) == len(left)
+    real_delete(ids=ids)
+    assert getattr(life, method)(limit=CAP) == 0
+    assert life._lifecycle_failed == {}
+
+
+@pytest.mark.parametrize("method,stage", [("demote_stale_chunks", "active"), ("archive_demoted_chunks", "demoted")])
+def test_the_record_is_only_touched_under_the_write_lock(svc, monkeypatch, method, stage):
+    # ported from Keel r2 test_retry_state_is_inside_write_lock, renamed to this round's record methods
+    life = svc._lifecycle_manager
+    lock, held, events = life._mutation_lock, [], []
+
+    @contextmanager
+    def observed():
+        with lock:
+            held.append(True)
+            try:
+                yield
+            finally:
+                held.pop()
+    monkeypatch.setattr(life, "_mutation_lock", observed())
+    for name in ("_failed_order", "_attempting", "_succeeded"):
+        real = getattr(life, name)
+
+        def wrapped(*a, _real=real, _name=name, **kw):
+            assert held, "record touched outside the write lock"
+            events.append(_name)
+            return _real(*a, **kw)
+        monkeypatch.setattr(life, name, wrapped)
+    legacy(svc, 1, stage)
+    assert getattr(life, method)(limit=1) == 1
+    assert events == ["_failed_order", "_attempting", "_succeeded"]
