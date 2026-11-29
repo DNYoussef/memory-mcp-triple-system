@@ -14,6 +14,12 @@ from ._mutation_lock import guarded_mutation
 from ..stores import durable_ack, idem_v2
 
 
+def _oldest_first(ids, metadatas, field: str, limit: Optional[int]):
+    """Indices of ids, oldest `field` first (ties by id), at most `limit` (None: all). P3 (owner 11-29): a capped
+    pass works the oldest of a backlog first, so repeated passes drain it and no chunk starves."""
+    return sorted(range(len(ids)), key=lambda i: ((metadatas[i] or {}).get(field, 0), ids[i]))[:limit]
+
+
 class StageTransitionsMixin:
     """
     Mixin providing stage transition methods for MemoryLifecycleManager.
@@ -27,7 +33,7 @@ class StageTransitionsMixin:
     """
 
     @guarded_mutation
-    def demote_stale_chunks(self, threshold_days: Optional[int] = None) -> int:
+    def demote_stale_chunks(self, threshold_days: Optional[int] = None, limit: Optional[int] = None) -> int:
         """
         Demote chunks not accessed in N days.
 
@@ -35,6 +41,7 @@ class StageTransitionsMixin:
 
         Args:
             threshold_days: Days since last access (default: 7)
+            limit: At most this many chunks, least recently accessed first (default: all)
 
         Returns:
             Number of chunks demoted
@@ -66,7 +73,8 @@ class StageTransitionsMixin:
 
         metadatas = stale_chunks.get("metadatas", []) or [{}] * len(chunk_ids)
         demoted = 0
-        for idx, chunk_id in enumerate(chunk_ids):
+        for idx in _oldest_first(chunk_ids, metadatas, "last_accessed_ts", limit):
+            chunk_id = chunk_ids[idx]
             try:
                 _now = datetime.utcnow()
                 metadata = dict(metadatas[idx] or {})
@@ -100,7 +108,7 @@ class StageTransitionsMixin:
         return demoted
 
     @guarded_mutation
-    def archive_demoted_chunks(self, threshold_days: Optional[int] = None) -> int:
+    def archive_demoted_chunks(self, threshold_days: Optional[int] = None, limit: Optional[int] = None) -> int:
         """
         Archive chunks demoted for N days.
 
@@ -108,6 +116,7 @@ class StageTransitionsMixin:
 
         Args:
             threshold_days: Days since demotion (default: 30)
+            limit: At most this many chunks, longest demoted first (default: all)
 
         Returns:
             Number of chunks archived
@@ -119,6 +128,8 @@ class StageTransitionsMixin:
             logger.info("No chunks to archive")
             return 0
 
+        order = _oldest_first(old_chunks["ids"], old_chunks["metadatas"], "demoted_at_ts", limit)
+        old_chunks = {k: [old_chunks[k][i] for i in order] for k in ("ids", "documents", "metadatas")}
         archived_count = self._archive_chunks_batch(old_chunks)
 
         logger.info(

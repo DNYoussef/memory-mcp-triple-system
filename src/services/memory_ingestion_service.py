@@ -46,6 +46,9 @@ class MemoryIngestionService:
     # Minimum text length (in chars) to attempt semantic chunking.
     # Below this, store as single chunk (no point splitting a sentence).
     MIN_CHUNKING_LENGTH = 300
+    # P3 (owner 11-29, "Cap cleanup per store"): chunks of demote and of archive work one store does, oldest first;
+    # a backlog drains over later stores and no reply waits on all of it (run 2 row 13: 371 demotes, >120 s)
+    LIFECYCLE_BATCH = 25
 
     def __init__(
         self,
@@ -670,7 +673,7 @@ class MemoryIngestionService:
             return {"tier": "hot", "decay_score": 1.0, "lifecycle_stage": "active"}
 
     def _run_lifecycle_maintenance(self) -> None:
-        """Demote stale + archive demoted. Non-critical."""
+        """Demote stale + archive demoted, LIFECYCLE_BATCH of each per store. Non-critical."""
         if not self._lifecycle_manager:
             return
         try:
@@ -678,7 +681,7 @@ class MemoryIngestionService:
                 "lifecycle:cleanup:claim", "1", ttl=86400
             ):
                 self._lifecycle_manager.cleanup_expired()
-            self._lifecycle_manager.demote_stale_chunks()
-            self._lifecycle_manager.archive_demoted_chunks()
+            self._lifecycle_manager.demote_stale_chunks(limit=self.LIFECYCLE_BATCH)
+            self._lifecycle_manager.archive_demoted_chunks(limit=self.LIFECYCLE_BATCH)
         except Exception as e:
             logger.warning(f"Lifecycle maintenance failed: {e}")

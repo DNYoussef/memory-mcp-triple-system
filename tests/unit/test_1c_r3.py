@@ -7,6 +7,7 @@ import json
 import math
 import threading
 import time
+from datetime import datetime
 from pathlib import Path
 
 import pytest
@@ -126,10 +127,14 @@ def test_lifecycle_loop_stops_at_an_unsettled_v2_journal(make, env):
     svc = make()
     cid = store(svc, NOTES[0])
     col = svc._indexer.collection
+    # P3 lifecycle cap: the pass runs oldest last_accessed_ts first (the v2 clock, naive utcnow), so the legacy
+    # row is made newer (still stale under threshold -1) and the v2 row stays first in the loop
+    newer = datetime.utcnow().timestamp() + 3600
     col.add(ids=["legacy-1"], documents=["Legacy note text."], embeddings=[[0.5] * WIDTH],
-            metadatas=[{"stage": "active", "last_accessed_ts": 0.0, "file_path": "/legacy.md"}])
-    order = col.get(where={"stage": "active"})["ids"]
-    assert order.index(cid) < order.index("legacy-1")  # precondition: the v2 row comes first in the loop
+            metadatas=[{"stage": "active", "last_accessed_ts": newer, "file_path": "/legacy.md"}])
+    got = col.get(where={"stage": "active"})
+    order = [i for _, i in sorted((m["last_accessed_ts"], i) for i, m in zip(got["ids"], got["metadatas"]))]
+    assert order == [cid, "legacy-1"]  # precondition: the v2 row comes first in the loop
     life = svc._lifecycle_manager
 
     def fail(step):
