@@ -305,3 +305,43 @@ def test_the_record_is_only_touched_under_the_write_lock(svc, monkeypatch, metho
     legacy(svc, 1, stage)
     assert getattr(life, method)(limit=1) == 1
     assert events == ["_failed_order", "_attempting", "_succeeded"]
+
+
+@pytest.mark.parametrize("stage,operation,method,inspect", CASES)
+def test_a_query_error_keeps_the_rotation(svc, monkeypatch, stage, operation, method, inspect):
+    # Keel r3 F3, ported from work/keel-lifecap-audit/r3/retry-checks/tests/unit/test_retry_audit_r3.py
+    # ::test_query_error_preserves_rotation (archive red on d8879de): a failed candidate query must not prune the record
+    ids = legacy(svc, 26, stage)
+    col = svc._indexer.collection
+    real_get = col.get
+    calls, broken = failing(svc, monkeypatch, operation, set(ids[:25])), [False]
+
+    def query(*a, **kw):
+        if broken[0] and {"stage": stage} in (kw.get("where") or {}).get("$and", []):
+            raise RuntimeError("planted transient query failure")
+        return real_get(*a, **kw)
+    monkeypatch.setattr(col, "get", query)
+    for n in range(3):
+        broken[0] = False
+        store(svc, f"Query recovery successful pass {n}")
+        broken[0] = True
+        store(svc, f"Query recovery failed query {n}")
+    assert calls.count(ids[-1]) == 1
+    assert inspect(svc, ids) == [ids[-1]], "the writable tail starved"
+
+
+@pytest.mark.parametrize("stage,operation,method,inspect", CASES)
+def test_a_direct_call_with_a_query_error_returns_zero_and_keeps_the_record(svc, monkeypatch, stage, operation, method,
+                                                                             inspect):
+    ids = legacy(svc, 2, stage)
+    life, col = svc._lifecycle_manager, svc._indexer.collection
+    failing(svc, monkeypatch, operation, set(ids))
+    assert getattr(life, method)(limit=1) == 0
+    marked = dict(life._lifecycle_failed)
+    assert marked == {(stage, ids[0]): None}
+
+    def broken(*a, **kw):
+        raise RuntimeError("planted query failure")
+    monkeypatch.setattr(col, "get", broken)
+    assert getattr(life, method)(limit=1) == 0  # as before the cap: logged, nothing raised
+    assert life._lifecycle_failed == marked

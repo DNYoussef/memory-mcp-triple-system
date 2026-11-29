@@ -164,13 +164,15 @@ class StageTransitionsMixin:
         _check_limit(limit)
         threshold = threshold_days or self.archive_threshold
         old_chunks = self._query_old_demoted(threshold)
-        failed = self._failed_order("demoted", old_chunks["ids"] if old_chunks else [])
+        if old_chunks is None:  # Keel F3: the query failed; prune nothing (only a successful query names candidates)
+            return 0
+        ids = old_chunks.get("ids") or []
+        failed = self._failed_order("demoted", ids)
 
-        if not old_chunks:
+        if not ids:
             logger.info("No chunks to archive")
             return 0
 
-        ids = old_chunks["ids"]
         metadatas = old_chunks.get("metadatas") or [{}] * len(ids)
         order = _oldest_first(ids, metadatas, "demoted_at_ts", limit, failed)
         old_chunks = {"ids": [ids[i] for i in order], "documents": [old_chunks["documents"][i] for i in order],
@@ -184,7 +186,7 @@ class StageTransitionsMixin:
         return archived_count
 
     def _query_old_demoted(self, threshold_days: int) -> Optional[Dict]:
-        """Query old demoted chunks."""
+        """Query old demoted chunks: the reply (its ids may be empty), or None when the query failed."""
         cutoff = datetime.utcnow() - timedelta(days=threshold_days)
         cutoff_ts = cutoff.timestamp()
 
@@ -198,7 +200,7 @@ class StageTransitionsMixin:
                 },
                 include=["documents", "metadatas"],
             )
-            return old_chunks if old_chunks.get("ids") else None
+            return old_chunks
         except Exception as e:
             logger.error(f"Failed to query demoted chunks: {e}")
             return None
