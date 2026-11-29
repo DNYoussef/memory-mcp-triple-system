@@ -287,10 +287,11 @@ def handle_memory_store(
 
 
 def _recorded_project(result: Dict[str, Any]) -> str:
-    """The project labels the ingestion service stored for this note, comma-joined. The reply already shows them
-    in the caller's form (P3, idem_v2.reply_metadata): one label as a string, several as a list."""
-    labels = (result.get("metadata") or {}).get("project")
-    return ",".join(map(str, labels)) if isinstance(labels, list) else str(labels)
+    """The project labels the ingestion service stored for this note, comma-joined: from the reply's decoded form
+    (P3, idem_v2.reply_metadata) or from a raw stored row, through the labels the filter uses (project_labels)."""
+    from ..stores.idem_v2 import project_labels
+
+    return ",".join(map(str, project_labels((result.get("metadata") or {}).get("project"))))
 
 
 def _get_ingestion_service(tool: "NexusSearchTool"):

@@ -12,6 +12,7 @@ from src.mcp.request_router import _recorded_project
 from src.mcp.tools.vector_search import VectorSearchTool
 from src.memory.lifecycle_manager import MemoryLifecycleManager
 from src.nexus.processor import NexusProcessor
+from src.services.hipporag_service import HippoRagService
 from src.services.graph_service import GraphService
 from src.services.memory_ingestion_service import MemoryIngestionService
 from src.stores import idem_v2
@@ -71,7 +72,7 @@ def world(tmp_path, monkeypatch):
     for cid, (text, project) in LEGACY.items():
         index.collection.add(ids=[cid], embeddings=[vec(text)], documents=[text],
                              metadatas=[{"project": project, "file_path": "/legacy.md", "chunk_index": 0}])
-    return index, embed, replies
+    return index, embed, replies, svc
 
 
 def stored(index):
@@ -80,16 +81,20 @@ def stored(index):
 
 
 def test_store_reply_shows_the_callers_form(world):
-    index, _, replies = world
+    index, _, replies, _ = world
     for text, (_, shown, row) in NOTES.items():
         assert replies[text]["metadata"]["project"] == shown, text
         assert stored(index)[text] == row, "storage keeps the canonical JSON array"
     assert _recorded_project(replies["Scalar caller note about the g2m fixture."]) == "g2m-project"
     assert _recorded_project(replies["Several-label caller note about beta and alpha."]) == "alpha,beta"
+    # round 2 (Assayer F3): raw stored rows are read too, through the same labels the filter uses
+    assert _recorded_project({"metadata": {"project": '["alpha","beta"]'}}) == "alpha,beta"
+    assert _recorded_project({"metadata": {"project": '["solo"]'}}) == "solo"
+    assert _recorded_project({"metadata": {"project": "legacy-x"}}) == "legacy-x"
 
 
 def test_nexus_search_reply_shows_the_callers_form(world):
-    index, embed, _ = world
+    index, embed, _, _ = world
     nexus = NexusProcessor(vector_indexer=index, embedding_pipeline=embed, rerank_enabled=False)
     expected = {t: shown for t, (_, shown, _) in NOTES.items()}
     expected.update({text: project for text, project in LEGACY.values()})
@@ -103,7 +108,7 @@ def test_nexus_search_reply_shows_the_callers_form(world):
 
 
 def test_vector_tool_fallback_reply_shows_the_callers_form(world):
-    index, embed, _ = world
+    index, embed, _, _ = world
     tool = VectorSearchTool({"embeddings": {}, "storage": {}})
     tool._indexer, tool._embedder = index, embed
     expected = {t: shown for t, (_, shown, _) in NOTES.items()}
@@ -124,3 +129,23 @@ def test_reply_metadata_rule():
     row = dict(v2, project='["a"]')
     idem_v2.reply_metadata(row)
     assert row["project"] == '["a"]', "the row itself is never changed"
+
+
+def test_task_recall_reply_shows_the_callers_form(world, tmp_path):
+    """Round 2 (Assayer F2): HippoRagService.retrieve_from_task is public and returns row metadata; the reply shows
+    the caller's form, the project filter still decides on the stored labels, legacy rows pass unchanged."""
+    index, _, _, svc = world
+    for text, (sent, _, _) in NOTES.items():
+        assert svc.ingest(text=text + " Task copy.", metadata={"project": sent, "who": "unit:p3", "bead": "lane-p3"},
+                          source="unit")["success"]
+    index.collection.add(ids=["legacy-task"], embeddings=[vec("Legacy task row.")], documents=["Legacy task row."],
+                         metadatas=[{"project": '["looks-like-a-list"]', "bead": "lane-p3", "file_path": "/legacy.md",
+                                     "chunk_index": 0}])
+    hippo = HippoRagService(GraphService(str(tmp_path)), Entities())
+    got = hippo.retrieve_from_task("lane-p3", index, max_hops=0, top_k=10)
+    want = {t + " Task copy.": shown for t, (_, shown, _) in NOTES.items()}
+    want["Legacy task row."] = '["looks-like-a-list"]'
+    assert {r["text"]: r["metadata"]["project"] for r in got["results"]} == want
+    got = hippo.retrieve_from_task("lane-p3", index, project="alpha", max_hops=0)
+    assert [r["metadata"]["project"] for r in got["results"]] == [["alpha", "beta"]]
+    assert index.collection.get(ids=[r["chunk_id"] for r in got["results"]])["metadatas"][0]["project"] ==         '["alpha","beta"]', "the read changed no row"
