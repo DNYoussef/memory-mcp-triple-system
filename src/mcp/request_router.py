@@ -265,7 +265,7 @@ def handle_memory_store(
 
         # The reply keeps its "Stored memory: " start for every success, a verified repeat included: the hooks'
         # success parser (hooks/post_tool_handler.py) keys on it.
-        # 1C r3: the project the store recorded (a JSON array string), not the display default of the tagging
+        # 1C r3: the project the store recorded, not the display default of the tagging
         tagging_info = f"Tagged: WHO={enriched_metadata['agent_name']}, PROJECT={_recorded_project(result)}"
         lifecycle_info = f"Lifecycle: {result.get('lifecycle_tier', 'hot')}"
         chunk_info = f"Chunks: {', '.join(result.get('chunk_ids', []))}"
@@ -287,13 +287,11 @@ def handle_memory_store(
 
 
 def _recorded_project(result: Dict[str, Any]) -> str:
-    """The project labels the ingestion service stored for this note, comma-joined."""
-    stored = (result.get("metadata") or {}).get("project")
-    try:
-        labels = json.loads(stored) if isinstance(stored, str) else stored
-    except ValueError:
-        labels = stored
-    return ",".join(map(str, labels)) if isinstance(labels, list) else str(labels)
+    """The project the ingestion service recorded for this note. Contract: result is an ingest reply, whose project is
+    already in the caller's form (P3, idem_v2.reply_metadata), so it is never decoded again (Keel r1 F1): one label
+    verbatim, even one that looks like JSON; several comma-joined. Raw stored rows never come here."""
+    project = (result.get("metadata") or {}).get("project")
+    return ",".join(map(str, project)) if isinstance(project, list) else str(project)
 
 
 def _get_ingestion_service(tool: "NexusSearchTool"):

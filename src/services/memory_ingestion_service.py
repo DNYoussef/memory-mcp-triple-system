@@ -260,7 +260,7 @@ class MemoryIngestionService:
             "chunks_stored": len(ids),
             "stored_at": first.get("stored_at"),
             "text_length": len(text),
-            "metadata": first,
+            "metadata": idem_v2.reply_metadata(first),  # P3: the caller's project form; the row keeps the array
             "lifecycle_tier": first.get("lifecycle_tier", "hot"),
             "entities": self._entity_stats(plan),
             "elapsed_ms": round((time.monotonic() - t0) * 1000, 1),

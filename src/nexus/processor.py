@@ -22,6 +22,7 @@ from loguru import logger
 from .tier_queries import TierQueryMixin
 from .processing_utils import ProcessingUtilsMixin, LostInMiddleMitigation
 from ..indexing.embedding_pipeline import DEDUP_THRESHOLD, DOCUMENT
+from ..stores.idem_v2 import reply_metadata
 
 
 class NexusProcessor(TierQueryMixin, ProcessingUtilsMixin):
@@ -124,6 +125,9 @@ class NexusProcessor(TierQueryMixin, ProcessingUtilsMixin):
             query, mode, top_k, token_budget, degraded, **only
         )
         result["degraded_tiers"] = sorted(degraded)
+        for entry in result["core"] + result["extended"]:  # P3: the caller's project form, not the stored array
+            if isinstance(entry, dict) and "metadata" in entry:
+                entry["metadata"] = reply_metadata(entry["metadata"])
         if eligible is not None:
             result["filter_matched"] = len(eligible)
 

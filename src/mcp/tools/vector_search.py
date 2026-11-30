@@ -12,6 +12,7 @@ from ...chunking.semantic_chunker import SemanticChunker
 from ...indexing.embedding_pipeline import QUERY, EmbeddingPipeline, get_embedder
 from ...indexing.vector_indexer import VectorIndexer, chroma_read, cosine_distance_scale, resolve_persist_dir
 from ...nexus.metadata_filter import MAX_LIMIT, MAX_OFFSET
+from ...stores.idem_v2 import reply_metadata
 
 
 def _require_config_section(config: Dict[str, Any], section: str) -> None:
@@ -166,11 +167,11 @@ class VectorSearchTool:
                         "file_path": metadata.get("file_path", ""),
                         "chunk_index": metadata.get("chunk_index", 0),
                         "score": similarity,
-                        "metadata": {
+                        "metadata": reply_metadata({  # P3: the caller's project form, not the stored array
                             k: v
                             for k, v in metadata.items()
                             if k not in ["file_path", "chunk_index"]
-                        },
+                        }),
                     }
                 )
 

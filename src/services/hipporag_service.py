@@ -285,7 +285,7 @@ class HippoRagService:
         that mention any reached entity, keep the eligible ones (exact project membership; project=None means
         every project), THEN cut to top_k. Text and tags come from the vector store, never from the graph.
         status: ok, degraded (a seed has no graph node; direct memories are still returned) or invalid."""
-        from ..stores.idem_v2 import project_labels, valid_bead
+        from ..stores.idem_v2 import project_labels, reply_metadata, valid_bead
 
         def bad_project(value: Any) -> bool:
             return value is not None and (not isinstance(value, str) or not value.strip()
@@ -333,7 +333,8 @@ class HippoRagService:
         # seeds score 1; a memory found through an entity d edges away from a seed's entity scores 1/(d + 2)
         scored = sorted(((1.0 if cid in seeds else 1.0 / (reached[cid] + 2), cid) for cid in rows),
                         key=lambda item: (-item[0], item[1]))
-        results = [{"chunk_id": cid, "text": rows[cid][0], "score": score, "metadata": rows[cid][1]}
+        # P3: eligible() decided on the stored labels above; the reply shows the caller's project form
+        results = [{"chunk_id": cid, "text": rows[cid][0], "score": score, "metadata": reply_metadata(rows[cid][1])}
                    for score, cid in scored[:top_k]]
         return {"status": "degraded" if degraded else "ok", "results": results, "seed_ids": seeds}
 
