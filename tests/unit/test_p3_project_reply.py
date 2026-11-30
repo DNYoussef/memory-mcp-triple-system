@@ -87,10 +87,32 @@ def test_store_reply_shows_the_callers_form(world):
         assert stored(index)[text] == row, "storage keeps the canonical JSON array"
     assert _recorded_project(replies["Scalar caller note about the g2m fixture."]) == "g2m-project"
     assert _recorded_project(replies["Several-label caller note about beta and alpha."]) == "alpha,beta"
-    # round 2 (Assayer F3): raw stored rows are read too, through the same labels the filter uses
-    assert _recorded_project({"metadata": {"project": '["alpha","beta"]'}}) == "alpha,beta"
-    assert _recorded_project({"metadata": {"project": '["solo"]'}}) == "solo"
-    assert _recorded_project({"metadata": {"project": "legacy-x"}}) == "legacy-x"
+    assert _recorded_project(replies["One-label list caller note about solo work."]) == "solo"
+
+
+def test_stdio_reply_names_the_label_the_caller_sent(world):
+    """Round 3 (Keel F1): the stdio success text names the recorded project from the store reply, which is already
+    in the caller's form. A label that looks like JSON is a label: it is shown verbatim, never decoded again."""
+    from types import SimpleNamespace
+
+    from src.mcp.request_router import handle_memory_store
+
+    _, _, _, svc = world
+    tool = SimpleNamespace(config={"tagging": {"strict": False, "auto_fill": True}}, _ingestion_service=svc)
+    cases = {  # text -> (project the caller sends, PROJECT= the reply must name)
+        "Literal list-looking label.": ('["alpha"]', '["alpha"]'),
+        "Literal empty-brackets label.": ("[]", "[]"),
+        "Two labels, one list-looking.": (["zeta", '["b"]'], '["b"],zeta'),
+        "Ordinary scalar label.": ("plain-x", "plain-x"),
+        "Ordinary one-label list.": (["solo-y"], "solo-y"),
+        "Ordinary several labels.": (["beta", "alpha"], "alpha,beta"),
+    }
+    named = {}
+    for text, (sent, _) in cases.items():
+        reply = handle_memory_store({"text": text, "metadata": {"project": sent, "who": "unit:p3"}}, tool)
+        assert reply["isError"] is False, reply
+        named[text] = reply["content"][0]["text"].split("PROJECT=", 1)[1].split("\n", 1)[0]
+    assert named == {text: shown for text, (_, shown) in cases.items()}
 
 
 def test_nexus_search_reply_shows_the_callers_form(world):
