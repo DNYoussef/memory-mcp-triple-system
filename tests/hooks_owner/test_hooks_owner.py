@@ -360,11 +360,21 @@ class TestContext(Base):
         self.assertIn("ARMED", json.loads(r.stdout)["hookSpecificOutput"]["additionalContext"])
 
     def test_session_start_owner_hang_is_bounded(self):
-        self.owner.mode, self.owner.hang_s = "hang", 15
+        # SessionStart alone reads with 10 s (team-lead 2026-12-02: warm context_retrieve on the g2 store is ~5.8 s),
+        # under its 15 s hook entry timeout
+        self.owner.mode, self.owner.hang_s = "hang", 20
         t0 = time.monotonic()
         r = self.run_hook("session_start_handler.py", {"session_id": "s1", "cwd": str(self.tmp)})
-        self.assertLess(time.monotonic() - t0, 8)
+        self.assertLess(time.monotonic() - t0, 12)
         self.assertIn("DOWN (unknown)", r.stdout)
+
+    def test_session_start_slow_owner_answered_within_10s(self):
+        self.owner.mode, self.owner.hang_s = "hang", 6
+        t0 = time.monotonic()
+        r = self.run_hook("session_start_handler.py", {"session_id": "s1", "cwd": str(self.tmp)})
+        self.assertLess(time.monotonic() - t0, 10)
+        self.assertIn("## Memory Store: ARMED", r.stdout)
+        self.assertIn("PRIOR-SUMMARY-TEXT", r.stdout)
 
     def test_session_start_owner_down(self):
         self.url = dead_url()
