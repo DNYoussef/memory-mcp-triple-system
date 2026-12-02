@@ -1,20 +1,11 @@
 #!/usr/bin/env python3
-"""Assign a fresh marker to each UserPromptSubmit event."""
+"""UserPromptSubmit: give each prompt a fresh marker (hook-state only; no owner call)."""
 
 import json
-import os
 import secrets
 import sys
-from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).parent.parent.parent))
-
-from src.stores.kv_store import DEFAULT_DB_NAME, KVStore  # noqa: E402
-
-
-DEFAULT_DB = os.path.join(
-    str(Path.home()), ".claude", "memory-mcp-data", DEFAULT_DB_NAME
-)
+import owner_client as oc
 
 
 def main() -> None:
@@ -23,30 +14,13 @@ def main() -> None:
         payload = json.loads(raw) if raw.strip() else {}
     except (json.JSONDecodeError, IOError):
         return
-
     session_id = payload.get("session_id", "")
     if not session_id:
         return
-    db_path = os.environ.get("MEMORY_MCP_DB", DEFAULT_DB)
-    if not os.path.exists(db_path):
-        return
-
-    store = None
     try:
-        store = KVStore(db_path)
-        marker = secrets.token_hex(8)
-        if not store.set(f"prompt_marker:{session_id}", marker, ttl=86400):
-            sys.stderr.write(
-                "prompt_marker_handler: marker write failed, KV store may be degraded\n"
-            )
-    except Exception as exc:
-        sys.stderr.write(f"prompt_marker_handler: skipped ({type(exc).__name__})\n")
-    finally:
-        if store is not None:
-            try:
-                store.close()
-            except Exception:
-                pass
+        oc.put(session_id, "marker", secrets.token_hex(8))
+    except OSError as exc:
+        oc.note(f"prompt marker not written ({type(exc).__name__}); the edit gate stays open this prompt")
 
 
 if __name__ == "__main__":
