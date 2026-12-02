@@ -1,8 +1,11 @@
 #!/usr/bin/env python3
 """Turn spooled observations into session summaries and store them through the owner, one memory_store at a time.
 
-Started detached by the Stop and SessionStart hooks (owner_client.spawn_submitter); safe to run by hand. A global
-lock file keeps one submitter running, so the hooks add at most one call to the owner's queue.
+Started detached by the Stop and SessionStart hooks (owner_client.spawn_submitter); safe to run by hand. One
+submitter runs at a time, so the hooks add at most one call to the owner's queue: each run holds an OS byte lock on
+STATE/submit.lock through one open handle for its whole life, and a run that cannot take it exits at once. Windows
+drops the lock when the holder ends however it ends (crash, kill), and a live holder is never evicted, whatever its
+age. The file is never deleted; its age and content mean nothing.
 
   1. A session's spool becomes a batch when it holds BATCH_N observations, or when its newest is IDLE_S old (the
      session went quiet). The files are MOVED into outbox/<batch>/, so each observation is in exactly one place.
@@ -15,6 +18,7 @@ lock file keeps one submitter running, so the hooks add at most one call to the 
 """
 import json
 import os
+import secrets
 import shutil
 import time
 from collections import Counter
@@ -28,7 +32,6 @@ except ImportError:  # run as a script from the flat installed folder (the hook 
 BATCH_N = int(os.environ.get("MEMORY_HOOK_BATCH_N", "50"))
 IDLE_S = float(os.environ.get("MEMORY_HOOK_IDLE_S", "900"))
 STORE_TIMEOUT_S = float(os.environ.get("MEMORY_HOOK_STORE_TIMEOUT", "1800"))  # owner deadlines x its queue
-LOCK_STALE_S = STORE_TIMEOUT_S + 600
 MAX_TEXT = 6000
 
 
@@ -42,7 +45,7 @@ def form_batches():
         files = oc.obs_files(d)
         while files and (len(files) >= BATCH_N or time.time() - files[-1].stat().st_mtime >= IDLE_S):
             take, files = files[:BATCH_N], files[BATCH_N:]
-            b = oc.STATE / "outbox" / f"{d.name}--{time.time_ns()}"
+            b = oc.STATE / "outbox" / f"{d.name}--{time.time_ns()}-{secrets.token_hex(4)}"  # same tick, new name
             b.mkdir(parents=True)
             for f in take:
                 os.replace(f, b / f.name)
@@ -98,7 +101,7 @@ def send(b):
                         payload["agent"], STORE_TIMEOUT_S)
     except oc.OwnerError as e:
         if e.kind in ("down", "busy", "notoken"):  # never started: keep it as it is
-            (b / "sent").unlink()
+            (b / "sent").unlink(missing_ok=True)
             log("submit.log", f"KEPT {b.name} {e.kind}: {str(e)[:160]}")
             return False
         hold(b, f"{e.kind}: {str(e)[:160]}")
@@ -113,28 +116,29 @@ def send(b):
 
 
 def main():
+    import msvcrt  # Windows only, like spawn_submitter's flags; imported here so the package imports anywhere
     oc.STATE.mkdir(parents=True, exist_ok=True)
-    lock = oc.STATE / "submit.lock"
+    fd = os.open(oc.STATE / "submit.lock", os.O_RDWR | os.O_CREAT)
     try:
-        if time.time() - lock.stat().st_mtime > LOCK_STALE_S:
-            lock.unlink()
-    except OSError:
-        pass
-    try:
-        fd = os.open(lock, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
-    except FileExistsError:
-        return 0  # another submitter is running
-    os.write(fd, str(os.getpid()).encode())
-    os.close(fd)
-    try:
-        form_batches()
-        for b in oc.dirs(oc.STATE / "outbox"):
-            if not send(b):
-                break
-    except Exception as e:  # a hook helper never raises into the client; the spool stays where it is
-        log("submit.log", f"ERROR {type(e).__name__}: {str(e)[:160]}")
+        try:
+            msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)  # byte 0; held by this handle until unlocked or the process ends
+        except OSError:
+            return 0  # another submitter is running
+        try:
+            form_batches()
+            for b in oc.dirs(oc.STATE / "outbox"):
+                if not send(b):
+                    break
+        except Exception as e:  # a hook helper never raises into the client; the spool stays where it is
+            log("submit.log", f"ERROR {type(e).__name__}: {str(e)[:160]}")
+        finally:
+            try:  # closing the handle below releases it too; unlocking first frees it without delay
+                os.lseek(fd, 0, os.SEEK_SET)
+                msvcrt.locking(fd, msvcrt.LK_UNLCK, 1)
+            except OSError:
+                pass
     finally:
-        lock.unlink()
+        os.close(fd)
     return 0
 
 
