@@ -9,7 +9,10 @@ import json
 import os
 import sys
 
-import owner_client as oc
+try:  # imported as the src.hooks package (tests, tools)
+    from . import owner_client as oc
+except ImportError:  # run as a script from the flat installed folder (the hook entries)
+    import owner_client as oc
 
 SCAN = 50  # newest observation files read at most
 SHOW = 8   # of which this many from this project are matched against the prompt (the old get_observations limit)

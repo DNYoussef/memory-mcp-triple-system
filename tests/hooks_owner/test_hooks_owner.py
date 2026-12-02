@@ -34,6 +34,7 @@ class FakeOwner:
 
     def __init__(self, tokens):
         self.tokens, self.kv, self.calls, self.mode, self.hang_s = tokens, {}, [], "ok", 0
+        self.hang_only = None  # a tool name: only that tool hangs
         owner = self
 
         class H(BaseHTTPRequestHandler):
@@ -68,7 +69,7 @@ class FakeOwner:
     def answer(self, name, a):
         if self.mode == "busy":
             return "memory busy, call NOT STARTED: too many calls queued", True
-        if self.mode == "hang":
+        if self.mode == "hang" and self.hang_only in (None, name):
             time.sleep(self.hang_s)
         if name == "kv_get":
             return self.kv.get(a["key"], NOT_FOUND), False
@@ -81,6 +82,8 @@ class FakeOwner:
             return f"Stored memory: {a['text'][:100]}...\nChunks: c1", False
         if name == "context_retrieve":
             return "Relevant context to inject:\n[0.90] PRIOR-SUMMARY-TEXT", False
+        if name == "beads_ready_tasks":
+            return "Ready tasks (1):\n[mem-1] P1 BEADS-TASK-TEXT (open)", False
         return f"unknown tool: {name}", True
 
     def named(self, name):
@@ -367,14 +370,23 @@ class TestContext(Base):
         r = self.run_hook("session_start_handler.py", {"session_id": "s1", "cwd": str(self.tmp)})
         self.assertLess(time.monotonic() - t0, 12)
         self.assertIn("DOWN (unknown)", r.stdout)
+        self.assertEqual(self.owner.named("beads_ready_tasks"), [], "no second read after the owner failed")
 
     def test_session_start_slow_owner_answered_within_10s(self):
-        self.owner.mode, self.owner.hang_s = "hang", 6
+        self.owner.mode, self.owner.hang_s, self.owner.hang_only = "hang", 6, "context_retrieve"
         t0 = time.monotonic()
         r = self.run_hook("session_start_handler.py", {"session_id": "s1", "cwd": str(self.tmp)})
         self.assertLess(time.monotonic() - t0, 10)
         self.assertIn("## Memory Store: ARMED", r.stdout)
         self.assertIn("PRIOR-SUMMARY-TEXT", r.stdout)
+        self.assertIn("BEADS-TASK-TEXT", r.stdout)
+
+    def test_session_start_beads_through_owner(self):
+        r = self.run_hook("session_start_handler.py", {"session_id": "s1", "turn_id": "t", "cwd": str(self.tmp)})
+        ctx = json.loads(r.stdout)["hookSpecificOutput"]["additionalContext"]
+        self.assertIn("## Ready Tasks (Beads)", ctx)
+        self.assertTrue(ctx.rstrip().endswith("## Memory Store: ARMED"), "the verdict must stay last")
+        self.assertEqual({c[0] for c in self.owner.named("beads_ready_tasks")}, {"keel"})
 
     def test_session_start_owner_down(self):
         self.url = dead_url()
@@ -388,6 +400,17 @@ class TestContext(Base):
                           {"session_id": "s-up", "prompt": "rerun the widgets tests", "cwd": str(self.tmp / "proj")})
         self.assertIn("widgets", json.loads(r.stdout)["hookSpecificOutput"]["additionalContext"])
         self.assertEqual(self.owner.calls, [])
+
+
+class TestPackageImport(unittest.TestCase):
+    def test_every_hook_imports_as_the_src_hooks_package(self):
+        code = ("import importlib,sys; sys.path.insert(0, sys.argv[1]); "
+                "[importlib.import_module('src.hooks.' + n) for n in sys.argv[2:]]; print('IMPORTED')")
+        names = ["owner_client", "submit_spool", "session_start_handler", "prompt_marker_handler",
+                 "user_prompt_memory_handler", "pre_tool_memory_gate", "post_tool_handler", "stop_handler"]
+        r = subprocess.run([PY, "-s", "-B", "-c", code, str(HOOKS.parent.parent), *names], capture_output=True,
+                           text=True, timeout=60, cwd=tempfile.gettempdir())
+        self.assertIn("IMPORTED", r.stdout, r.stderr[-400:])
 
 
 class TestDataDir(Base):

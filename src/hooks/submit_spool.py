@@ -20,7 +20,10 @@ import time
 from collections import Counter
 from pathlib import Path
 
-import owner_client as oc
+try:  # imported as the src.hooks package (tests, tools)
+    from . import owner_client as oc
+except ImportError:  # run as a script from the flat installed folder (the hook entries)
+    import owner_client as oc
 
 BATCH_N = int(os.environ.get("MEMORY_HOOK_BATCH_N", "50"))
 IDLE_S = float(os.environ.get("MEMORY_HOOK_IDLE_S", "900"))

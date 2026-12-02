@@ -7,7 +7,10 @@ Reads only hook-state (marker, recall receipt, nudge); never calls the owner, so
 import json
 import sys
 
-import owner_client as oc
+try:  # imported as the src.hooks package (tests, tools)
+    from . import owner_client as oc
+except ImportError:  # run as a script from the flat installed folder (the hook entries)
+    import owner_client as oc
 
 EDIT_TOOLS = {"Write", "Edit", "NotebookEdit", "apply_patch"}
 
