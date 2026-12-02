@@ -95,10 +95,12 @@ except ImportError:
 # InternalError on a read of stored vectors; the files on disk are complete, and the error stays for the life of the
 # backend that raised it, while a NEW backend on the same folder reads the data (laneC PHASE2-REPORT, "Chroma flake
 # lane"). So: discard the backend, reopen, retry the READ once; if that fails too, release that backend as well and
-# raise a marked error.
+# raise a marked error. "Error finding id" (a by-id read after a full embeddings scan) behaves the same: sticky on the
+# backend, cleared by one reset (laneC work/chroma-findid evidence.log, FI: 10/200 fresh processes, 10/10 cleared).
 READER_MARK = "CHROMA-READER-BROKEN"
 AFTER_RESET = "chroma_after_reset"  # set on an error a read raised after its reset: db_retry never replays it
-_READER_ERROR = ("Error creating hnsw segment reader", "Nothing found on disk")
+# Each entry: every part must be in the InternalError's text.
+_READER_ERRORS = (("Error creating hnsw segment reader", "Nothing found on disk"), ("Error finding id",))
 _LOCK_ERROR = ("database is locked", "database table is locked")  # SQLite's busy/locked errors, as db_retry expects
 T = TypeVar("T")
 
@@ -143,8 +145,9 @@ class ChromaReaderBroken(RuntimeError):
 
 
 def is_reader_error(e: BaseException) -> bool:
-    """Exactly chromadb's "Error creating hnsw segment reader: Nothing found on disk" InternalError."""
-    return isinstance(e, _CHROMA_INTERNAL) and all(part in str(e) for part in _READER_ERROR)
+    """Exactly chromadb's InternalError for one of _READER_ERRORS ("Error creating hnsw segment reader: Nothing found
+    on disk", "Error finding id"); nothing else."""
+    return isinstance(e, _CHROMA_INTERNAL) and any(all(p in str(e) for p in parts) for parts in _READER_ERRORS)
 
 
 def chroma_read(indexer: Any, fn: Callable[[Any], T]) -> T:
