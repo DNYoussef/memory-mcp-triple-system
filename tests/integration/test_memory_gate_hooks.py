@@ -1,4 +1,9 @@
-"""Hermetic state-machine tests for the Claude memory gate hooks."""
+"""Hermetic state-machine tests for the Claude memory gate hooks.
+
+Since the owner cutover (David 2026-12-02) the hooks keep their receipts in hook-state (owner_client.STATE), never in
+the store; the only store state they touch is the skip:<session_id> waiver, through the owner's kv tools. Each test
+here keeps its old property and checks it against hook-state, with the owner replaced by an in-process stub.
+"""
 
 import io
 import json
@@ -7,10 +12,6 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import pytest
-
-from src.models.observation_types import Session
-from src.services.observation_bridge import ObservationBridge
-from src.stores.kv_store import KVStore
 
 
 class _HookStdout:
@@ -27,11 +28,37 @@ class _HookStdout:
         return self.buffer.getvalue().decode("utf-8")
 
 
-def _db(tmp_path, monkeypatch):
-    path = tmp_path / "agent_kv.db"
-    KVStore(str(path)).close()
-    monkeypatch.setenv("MEMORY_MCP_DB", str(path))
-    return path
+class _Owner:
+    """The owner's kv tools and reads, in memory. fail: an OwnerError kind every call raises."""
+
+    def __init__(self, oc):
+        self.oc, self.kv, self.calls, self.fail, self.delete_fails = oc, {}, [], None, False
+
+    def call(self, tool, arguments, agent, timeout=5.0):
+        self.calls.append((agent, tool, dict(arguments)))
+        if self.fail:
+            raise self.oc.OwnerError(self.fail, "stub owner")
+        if tool == "kv_get":
+            return self.kv.get(arguments["key"], self.oc.KV_NOT_FOUND)
+        if tool == "kv_delete":
+            if self.delete_fails:
+                return "not found"
+            return "deleted" if self.kv.pop(arguments["key"], None) is not None else "not found"
+        if tool == "context_retrieve":
+            return "Relevant context to inject:\n[0.90] prior summary"
+        if tool == "beads_ready_tasks":
+            return "No ready tasks found"
+        raise AssertionError(f"unexpected owner call {tool}")
+
+
+def _state(tmp_path, monkeypatch):
+    from src.hooks import owner_client as oc
+
+    owner = _Owner(oc)
+    monkeypatch.setattr(oc, "STATE", tmp_path / "hook-state")
+    monkeypatch.setattr(oc, "call", owner.call)
+    monkeypatch.setattr(oc, "spawn_submitter", lambda: owner.calls.append(("-", "spawn", {})) or True)
+    return oc, owner
 
 
 def _invoke(module, payload, monkeypatch):
@@ -44,47 +71,42 @@ def _invoke(module, payload, monkeypatch):
     return stdout.text(), stderr.getvalue()
 
 
+def _names(oc, session_id, prefix):
+    folder = oc.STATE / "sessions" / session_id
+    return [p.name for p in folder.glob(prefix + "*")] if folder.exists() else []
+
+
 def test_prompt_marker_and_recall_gate_are_prompt_scoped_and_one_shot(
     tmp_path, monkeypatch
 ):
     from src.hooks import pre_tool_memory_gate, prompt_marker_handler
 
-    db_path = _db(tmp_path, monkeypatch)
+    oc, owner = _state(tmp_path, monkeypatch)
     session_id = "hook-session-a"
 
     _invoke(prompt_marker_handler, {"session_id": session_id}, monkeypatch)
-    store = KVStore(str(db_path))
-    marker = store.get(f"prompt_marker:{session_id}")
+    marker = oc.get(session_id, "marker")
     assert marker
-    store.close()
 
     edit_payload = {"session_id": session_id, "tool_name": "Edit"}
     stdout, _ = _invoke(pre_tool_memory_gate, edit_payload, monkeypatch)
     decision = json.loads(stdout)["hookSpecificOutput"]
     assert decision["permissionDecision"] == "deny"
     assert "successful retrieval" in decision["permissionDecisionReason"]
-
-    store = KVStore(str(db_path))
-    assert store.get(f"recall_nudge:{session_id}:{marker}") == "1"
-    store.close()
+    assert oc.get(session_id, f"nudge-{marker}") == "1"
 
     stdout, _ = _invoke(pre_tool_memory_gate, edit_payload, monkeypatch)
     assert stdout == "", "the retry must fail open instead of denying forever"
 
     _invoke(prompt_marker_handler, {"session_id": session_id}, monkeypatch)
-    store = KVStore(str(db_path))
-    next_marker = store.get(f"prompt_marker:{session_id}")
+    next_marker = oc.get(session_id, "marker")
     assert next_marker and next_marker != marker
-    store.set(f"recall:{session_id}:{marker}", "1", ttl=86400)
-    store.close()
+    oc.put(session_id, f"recall-{marker}", "1")  # a receipt for the OLD prompt does not open the new one
 
     stdout, _ = _invoke(pre_tool_memory_gate, edit_payload, monkeypatch)
     assert json.loads(stdout)["hookSpecificOutput"]["permissionDecision"] == "deny"
 
-    store = KVStore(str(db_path))
-    store.set(f"recall:{session_id}:{next_marker}", "1", ttl=86400)
-    store.close()
-
+    oc.put(session_id, f"recall-{next_marker}", "1")
     stdout, _ = _invoke(pre_tool_memory_gate, edit_payload, monkeypatch)
     assert stdout == ""
 
@@ -96,9 +118,7 @@ def test_prompt_marker_and_recall_gate_are_prompt_scoped_and_one_shot(
         monkeypatch,
     )
     assert stdout == ""
-    store = KVStore(str(db_path))
-    assert store.keys(f"recall_nudge:{session_without_nudge}:") == []
-    store.close()
+    assert _names(oc, session_without_nudge, "nudge-") == []
 
     stdout, _ = _invoke(
         pre_tool_memory_gate,
@@ -106,6 +126,7 @@ def test_prompt_marker_and_recall_gate_are_prompt_scoped_and_one_shot(
         monkeypatch,
     )
     assert stdout == "", "no marker is a fail-open path"
+    assert owner.calls == [], "the gate path never calls the owner"
 
 
 def test_post_tool_handler_records_receipts_and_dirty_save_timestamps(
@@ -113,12 +134,10 @@ def test_post_tool_handler_records_receipts_and_dirty_save_timestamps(
 ):
     from src.hooks import post_tool_handler
 
-    db_path = _db(tmp_path, monkeypatch)
+    oc, owner = _state(tmp_path, monkeypatch)
     session_id = "hook-session-b"
     marker = "marker-b"
-    store = KVStore(str(db_path))
-    store.set(f"prompt_marker:{session_id}", marker, ttl=86400)
-    store.close()
+    oc.put(session_id, "marker", marker)
 
     success_with_error_words = {
         "session_id": session_id,
@@ -129,18 +148,13 @@ def test_post_tool_handler_records_receipts_and_dirty_save_timestamps(
         ],
     }
     _invoke(post_tool_handler, success_with_error_words, monkeypatch)
-
-    store = KVStore(str(db_path))
-    assert store.get(f"recall:{session_id}:{marker}") == "1"
-    store.delete(f"recall:{session_id}:{marker}")
-    store.close()
+    assert oc.get(session_id, f"recall-{marker}") == "1"
+    (oc.STATE / "sessions" / session_id / f"recall-{marker}").unlink()
 
     failed = dict(success_with_error_words)
     failed["tool_response"] = {"content": [], "isError": True}
     _invoke(post_tool_handler, failed, monkeypatch)
-    store = KVStore(str(db_path))
-    assert store.get(f"recall:{session_id}:{marker}") is None
-    store.close()
+    assert oc.get(session_id, f"recall-{marker}") is None
 
     edit = {
         "session_id": session_id,
@@ -149,10 +163,8 @@ def test_post_tool_handler_records_receipts_and_dirty_save_timestamps(
         "tool_response": {"success": True},
     }
     _invoke(post_tool_handler, edit, monkeypatch)
-    store = KVStore(str(db_path))
-    last_edit = store.get(f"last_edit_at:{session_id}")
+    last_edit = oc.get(session_id, "last_edit_at")
     assert last_edit
-    store.close()
 
     saved = {
         "session_id": session_id,
@@ -165,172 +177,98 @@ def test_post_tool_handler_records_receipts_and_dirty_save_timestamps(
         {"type": "text", "text": "Error: Empty text provided"}
     ]
     _invoke(post_tool_handler, failed_save, monkeypatch)
-    store = KVStore(str(db_path))
-    assert store.get(f"last_save_at:{session_id}") is None
-    store.close()
+    assert oc.get(session_id, "last_save_at") is None
 
     _invoke(post_tool_handler, saved, monkeypatch)
-    store = KVStore(str(db_path))
-    last_save = store.get(f"last_save_at:{session_id}")
-    store.close()
+    last_save = oc.get(session_id, "last_save_at")
     assert last_save and last_save >= last_edit
+    assert owner.calls == [], "PostToolUse never calls the owner"
 
 
-def test_stop_gate_dirty_save_skip_and_internal_session_id(tmp_path, monkeypatch):
+def test_stop_gate_dirty_save_skip_and_spool_handoff(tmp_path, monkeypatch):
     from src.hooks import stop_handler
 
-    db_path = _db(tmp_path, monkeypatch)
+    oc, owner = _state(tmp_path, monkeypatch)
     hook_session_id = "hook-session-c"
-    obs_session_id = "observation-session-c"
-    handoff = tmp_path / "handoff.json"
-    handoff.write_text(
-        json.dumps({"session_id": obs_session_id, "project": "gate-test"}),
-        encoding="utf-8",
-    )
-    monkeypatch.setattr(stop_handler, "_session_file", lambda _: str(handoff))
 
-    seen = []
-
-    class _Summary:
-        observation_count = 0
-
-    class _Summarizer:
-        def __init__(self, kv_store):
-            pass
-
-        def summarize(self, session_id):
-            seen.append(session_id)
-            return _Summary()
-
-    monkeypatch.setattr(stop_handler, "SessionSummarizer", _Summarizer)
-    store = KVStore(str(db_path))
-    store.set(f"skip:{hook_session_id}", "proactive waiver", ttl=86400)
-    store.close()
+    # a waiver set while nothing is unsaved is not consumed
+    owner.kv[f"skip:{hook_session_id}"] = "proactive waiver"
     _invoke(stop_handler, {"session_id": hook_session_id}, monkeypatch)
-    store = KVStore(str(db_path))
-    assert store.get(f"skip:{hook_session_id}") == "proactive waiver"
-    store.delete(f"skip:{hook_session_id}")
-    store.close()
+    assert owner.kv[f"skip:{hook_session_id}"] == "proactive waiver"
+    del owner.kv[f"skip:{hook_session_id}"]
 
     dirty_at = datetime.now(timezone.utc) - timedelta(seconds=3)
-    store = KVStore(str(db_path))
-    store.set(f"last_edit_at:{hook_session_id}", dirty_at.isoformat(), ttl=86400)
-    store.close()
-
+    oc.put(hook_session_id, "last_edit_at", dirty_at.isoformat())
     with pytest.raises(SystemExit) as exc:
         _invoke(stop_handler, {"session_id": hook_session_id}, monkeypatch)
     assert exc.value.code == 2
 
-    store = KVStore(str(db_path))
-    saved_at = (dirty_at + timedelta(seconds=1)).isoformat()
-    store.set(f"last_save_at:{hook_session_id}", saved_at, ttl=86400)
-    store.close()
+    # saved: Stop passes and hands the session's spool to the submitter, leaving the spool in place (Stop fires
+    # per turn; the submitter, not Stop, moves observations)
+    oc.put(hook_session_id, "last_save_at", (dirty_at + timedelta(seconds=1)).isoformat())
+    oc.spool(hook_session_id, {"ts": dirty_at.isoformat(), "tool": "Edit", "project": "gate-test"})
     _invoke(stop_handler, {"session_id": hook_session_id}, monkeypatch)
-    assert seen[-1] == obs_session_id
-    assert handoff.exists(), "Stop fires per turn and must not delete the handoff"
+    assert ("-", "spawn", {}) in owner.calls
+    assert oc.pending()[0] == 1, "Stop must not consume the spool itself"
 
-    store = KVStore(str(db_path))
     waived_edit_at = (dirty_at + timedelta(seconds=2)).isoformat()
-    store.set(f"last_edit_at:{hook_session_id}", waived_edit_at, ttl=86400)
-    store.set(f"skip:{hook_session_id}", "test waiver", ttl=86400)
-    store.close()
+    oc.put(hook_session_id, "last_edit_at", waived_edit_at)
+    owner.kv[f"skip:{hook_session_id}"] = "test waiver"
     _invoke(
         stop_handler,
         {"session_id": hook_session_id, "stop_hook_active": True},
         monkeypatch,
     )
-    store = KVStore(str(db_path))
-    assert store.get(f"skip:{hook_session_id}") is None
-    assert store.get(f"last_save_at:{hook_session_id}") >= waived_edit_at
-    store.close()
+    assert f"skip:{hook_session_id}" not in owner.kv
+    assert oc.get(hook_session_id, "last_save_at") >= waived_edit_at
 
 
 def test_stop_gate_does_not_consume_skip_when_delete_fails(tmp_path, monkeypatch):
     from src.hooks import stop_handler
 
-    db_path = _db(tmp_path, monkeypatch)
+    oc, owner = _state(tmp_path, monkeypatch)
     session_id = "hook-session-d"
-    handoff = tmp_path / "handoff.json"
-    handoff.write_text("{}", encoding="utf-8")
-    monkeypatch.setattr(stop_handler, "_session_file", lambda _: str(handoff))
-    dirty_at = datetime.now(timezone.utc).isoformat()
-    store = KVStore(str(db_path))
-    store.set(f"last_edit_at:{session_id}", dirty_at, ttl=86400)
-    store.set(f"skip:{session_id}", "test waiver", ttl=86400)
-    store.close()
-    monkeypatch.setattr(KVStore, "delete", lambda self, key: False)
+    oc.put(session_id, "last_edit_at", datetime.now(timezone.utc).isoformat())
+    owner.kv[f"skip:{session_id}"] = "test waiver"
+    owner.delete_fails = True
 
     _invoke(
         stop_handler,
         {"session_id": session_id, "stop_hook_active": True},
         monkeypatch,
     )
-    store = KVStore(str(db_path))
-    assert store.get(f"last_save_at:{session_id}") is None
-    store.close()
+    assert oc.get(session_id, "last_save_at") is None
 
 
-def test_session_start_uses_per_hook_handoff_and_always_emits_health(
-    tmp_path, monkeypatch
-):
+def test_session_start_always_emits_health_last(tmp_path, monkeypatch):
     from src.hooks import session_start_handler
 
-    db_path = _db(tmp_path, monkeypatch)
-    monkeypatch.setattr(
-        session_start_handler,
-        "get_project_info",
-        lambda: {"project": "gate-test", "branch": "main", "cwd": str(tmp_path)},
-    )
-    monkeypatch.setattr(
-        session_start_handler,
-        "_session_file",
-        lambda hook_id: str(tmp_path / f"current_session-{hook_id}.json"),
-    )
+    oc, owner = _state(tmp_path, monkeypatch)
+    payload = {"session_id": "hook-one", "cwd": str(tmp_path / "gate-test")}
 
-    stdout, _ = _invoke(session_start_handler, {"session_id": "hook-one"}, monkeypatch)
+    stdout, _ = _invoke(session_start_handler, payload, monkeypatch)
     assert stdout.rstrip().endswith("## Memory Store: ARMED")
-    _invoke(session_start_handler, {"session_id": "hook-two"}, monkeypatch)
+    assert owner.calls[0][1:] == ("context_retrieve", {"query": "session summary gate-test", "limit": 3,
+                                                       "mode": "execution"})
 
-    first = json.loads((tmp_path / "current_session-hook-one.json").read_text())
-    second = json.loads((tmp_path / "current_session-hook-two.json").read_text())
-    assert first["session_id"] != second["session_id"]
-    assert first["session_id"] not in {"hook-one", "hook-two"}
-    assert second["session_id"] not in {"hook-one", "hook-two"}
+    owner.fail = "notoken"  # was: the database file is missing
+    stdout, _ = _invoke(session_start_handler, {**payload, "session_id": "hook-three"}, monkeypatch)
+    assert stdout.rstrip().endswith("# Memory Store: DOWN (notoken)")
 
-    missing = tmp_path / "missing.db"
-    monkeypatch.setenv("MEMORY_MCP_DB", str(missing))
-    stdout, _ = _invoke(
-        session_start_handler, {"session_id": "hook-three"}, monkeypatch
-    )
-    assert "Memory Store: DOWN (no database)" in stdout
-
-    monkeypatch.setenv("MEMORY_MCP_DB", str(db_path))
-    monkeypatch.setattr(
-        session_start_handler,
-        "KVStore",
-        lambda _: (_ for _ in ()).throw(RuntimeError("broken store")),
-    )
-    stdout, _ = _invoke(session_start_handler, {"session_id": "hook-four"}, monkeypatch)
-    assert "Memory Store: DOWN (RuntimeError)" in stdout
+    owner.fail = "unknown"  # was: KVStore() raising (broken store)
+    stdout, _ = _invoke(session_start_handler, {**payload, "session_id": "hook-four"}, monkeypatch)
+    assert stdout.rstrip().endswith("# Memory Store: DOWN (unknown)")
 
 
 def test_prompt_injection_is_read_only_gate_state(tmp_path, monkeypatch):
     from src.hooks import user_prompt_memory_handler
 
-    db_path = _db(tmp_path, monkeypatch)
+    oc, owner = _state(tmp_path, monkeypatch)
     project_dir = tmp_path / "gate-project"
     project_dir.mkdir()
-    store = KVStore(str(db_path))
-    session = Session(project="gate-project")
-    store.create_session(session.to_dict())
-    ObservationBridge(kv_store=store).capture_tool_use(
-        session_id=session.session_id,
-        tool_name="Bash",
-        tool_input={"command": "alpha canary command"},
-        tool_result="done",
-        project="gate-project",
-    )
-    store.close()
+    oc.spool("earlier-session", {"ts": datetime.now(timezone.utc).isoformat(), "tool": "Bash",
+                                 "input": json.dumps({"command": "alpha canary command"}),
+                                 "project": "gate-project"})
 
     stdout, _ = _invoke(
         user_prompt_memory_handler,
@@ -343,9 +281,8 @@ def test_prompt_injection_is_read_only_gate_state(tmp_path, monkeypatch):
     )
     context = json.loads(stdout)["hookSpecificOutput"]["additionalContext"]
     assert "alpha canary command" in context
-    store = KVStore(str(db_path))
-    assert store.keys("recall:") == []
-    store.close()
+    assert _names(oc, "hook-session-e", "recall-") == []
+    assert owner.calls == []
 
 
 def test_claude_md_documents_the_one_shot_gate_and_stop_waiver():

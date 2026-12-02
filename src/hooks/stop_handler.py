@@ -10,7 +10,10 @@ note: the agent could not save through it either. stop_hook_active never blocks,
 import json
 import sys
 
-import owner_client as oc
+try:  # imported as the src.hooks package (tests, tools)
+    from . import owner_client as oc
+except ImportError:  # run as a script from the flat installed folder (the hook entries)
+    import owner_client as oc
 
 
 def _codex_success(payload: dict) -> None:

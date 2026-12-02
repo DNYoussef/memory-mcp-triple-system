@@ -11,7 +11,10 @@ import os
 import re
 import sys
 
-import owner_client as oc
+try:  # imported as the src.hooks package (tests, tools)
+    from . import owner_client as oc
+except ImportError:  # run as a script from the flat installed folder (the hook entries)
+    import owner_client as oc
 
 PRIVATE_RE = re.compile(r"<private>.*?</private>", re.DOTALL)
 PRIVATE_OPEN_RE = re.compile(r"<private>.*$", re.DOTALL)

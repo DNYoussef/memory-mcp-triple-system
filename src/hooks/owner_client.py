@@ -71,7 +71,7 @@ def call(tool, arguments, agent, timeout=READ_TIMEOUT_S):
                 "Authorization": "Bearer " + token})
             resp = conn.getresponse()
             raw = resp.read()
-        except OSError as e:  # sent, then no answer in time: the owner may still run it
+        except (OSError, http.client.HTTPException) as e:  # sent, no usable answer: the owner may still run it
             raise OwnerError("unknown", f"no reply within {timeout:g}s ({type(e).__name__})")
     finally:
         conn.close()
