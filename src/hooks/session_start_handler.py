@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """SessionStart: inject prior context read through the memory owner, and start the spool submitter.
 
-One owner call (context_retrieve, READ_TIMEOUT_S), then local counts. Any owner failure prints
+One owner call (context_retrieve, TIMEOUT_S = 10 s: warm on the g2 store it takes about 5.8 s; the hook entry
+allows 15 s), then local counts. Any owner failure prints
 "# Memory Store: DOWN (<kind>)" and the session goes on. The submitter it starts flushes spools of sessions that
 went quiet (submit_spool.py), so observations of an ended session are stored at the next start at the latest.
 """
@@ -11,6 +12,8 @@ import os
 import sys
 
 import owner_client as oc
+
+TIMEOUT_S = 10.0  # this hook only; every other owner read uses oc.READ_TIMEOUT_S (5 s)
 
 
 def _emit_context(context: str, payload: dict) -> None:
@@ -34,7 +37,7 @@ def main():
     lines = [f"# Memory Context [{project}]"]
     try:
         found = oc.call("context_retrieve", {"query": f"session summary {project}", "limit": 3,
-                                             "mode": "execution"}, oc.agent_for(payload))
+                                             "mode": "execution"}, oc.agent_for(payload), TIMEOUT_S)
         lines += ["", "## Prior context (through the memory owner)", found[:2000]]
         status = "## Memory Store: ARMED"
     except oc.OwnerError as e:
