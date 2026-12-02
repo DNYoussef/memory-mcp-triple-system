@@ -1,19 +1,18 @@
 #!/usr/bin/env python3
-"""Inject relevant recent observations at UserPromptSubmit without gate writes."""
+"""UserPromptSubmit: inject recent observations of this project that share a word with the prompt.
+
+Reads the newest spooled (not yet stored) observations in hook-state; no owner call, so a prompt never waits on the
+owner. Stored history is recalled by searching, which the edit gate already asks for each prompt.
+"""
 
 import json
 import os
 import sys
-from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).parent.parent.parent))
+import owner_client as oc
 
-from src.stores.kv_store import DEFAULT_DB_NAME, KVStore  # noqa: E402
-
-
-DEFAULT_DB = os.path.join(
-    str(Path.home()), ".claude", "memory-mcp-data", DEFAULT_DB_NAME
-)
+SCAN = 50  # newest observation files read at most
+SHOW = 8   # of which this many from this project are matched against the prompt (the old get_observations limit)
 
 
 def _emit(context: str) -> None:
@@ -23,9 +22,24 @@ def _emit(context: str) -> None:
             "additionalContext": context,
         }
     }
-    data = (json.dumps(output) + "\n").encode("utf-8", "replace")
-    sys.stdout.buffer.write(data)
+    sys.stdout.buffer.write((json.dumps(output) + "\n").encode("utf-8", "replace"))
     sys.stdout.flush()
+
+
+def recent(project):
+    files = [f for top in ("spool", "outbox") for d in oc.dirs(oc.STATE / top) for f in oc.obs_files(d)]
+    files.sort(key=lambda p: int(p.name.split("-", 1)[0]), reverse=True)
+    out = []
+    for f in files[:SCAN]:
+        try:
+            o = json.loads(f.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue  # moved by the submitter meanwhile, or half-read
+        if o.get("project") == project:
+            out.append(o)
+        if len(out) == SHOW:
+            break
+    return out
 
 
 def main() -> None:
@@ -34,50 +48,16 @@ def main() -> None:
         payload = json.loads(raw) if raw.strip() else {}
     except (json.JSONDecodeError, IOError):
         return
-
     prompt = payload.get("prompt", "")
     if not prompt:
         return
-    db_path = os.environ.get("MEMORY_MCP_DB", DEFAULT_DB)
-    if not os.path.exists(db_path):
-        return
-
-    store = None
-    try:
-        store = KVStore(db_path)
-        project = os.path.basename(payload.get("cwd", os.getcwd()))
-        recent = store.get_observations(project=project, limit=8)
-        words = [word.lower() for word in prompt.split() if len(word) > 3]
-        hits = [
-            observation
-            for observation in recent
-            if any(
-                word
-                in (
-                    observation.get("content", "") + observation.get("tool_name", "")
-                ).lower()
-                for word in words
-            )
-        ]
-        if hits:
-            lines = ["## Possibly relevant prior activity"]
-            for observation in hits[:5]:
-                timestamp = observation.get("created_at", "")[:16]
-                lines.append(
-                    f"  [{timestamp}] {observation.get('tool_name', '')}: "
-                    f"{observation.get('content', '')[:120]}"
-                )
-            _emit("\n".join(lines))
-    except Exception as exc:
-        sys.stderr.write(
-            f"user_prompt_memory_handler: skipped ({type(exc).__name__})\n"
-        )
-    finally:
-        if store is not None:
-            try:
-                store.close()
-            except Exception:
-                pass
+    words = [w.lower() for w in prompt.split() if len(w) > 3]
+    project = os.path.basename(payload.get("cwd") or os.getcwd())
+    hits = [o for o in recent(project) if any(w in (o.get("input", "") + o.get("tool", "")).lower() for w in words)]
+    if hits:
+        lines = ["## Possibly relevant prior activity"]
+        lines += [f"  [{o.get('ts', '')[:16]}] {o.get('tool', '')}: {o.get('input', '')[:120]}" for o in hits[:5]]
+        _emit("\n".join(lines))
 
 
 if __name__ == "__main__":

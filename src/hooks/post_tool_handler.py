@@ -1,42 +1,18 @@
 #!/usr/bin/env python3
-"""PostToolUse hook handler -- auto-captures tool invocations as observations.
+"""PostToolUse: record recall/edit/save receipts and spool one redacted observation. Never calls the owner.
 
-Called by Claude Code's PostToolUse lifecycle event.
-Reads tool name + result from stdin JSON, classifies, deduplicates,
-stores as a structured observation. Hook logic is bounded; process startup is
-measured separately by scripts/verify_memory_gate_latency.py.
-
-Usage (from settings.json):
-    "hooks": {
-        "PostToolUse": [{
-            "type": "command",
-            "command": "python D:/Projects/memory-mcp-triple-system/src/hooks/post_tool_handler.py"
-        }]
-    }
-
-NASA Rule 10 Compliant: All functions <=60 LOC
+Receipts live in hook-state (owner_client.put). The observation goes to the local spool; submit_spool.py later turns
+a session's spool into ONE memory_store summary per batch, so a tool call never costs an owner call.
 """
 
-import json
 import hashlib
+import json
 import os
 import re
 import sys
-from datetime import datetime, timezone
-from pathlib import Path
 
-# Add project root to path
-sys.path.insert(0, str(Path(__file__).parent.parent.parent))
+import owner_client as oc
 
-from src.stores.kv_store import DEFAULT_DB_NAME, KVStore  # noqa: E402
-from src.services.observation_bridge import ObservationBridge  # noqa: E402
-
-
-# Default paths
-DEFAULT_DB = os.path.join(
-    str(Path.home()), ".claude", "memory-mcp-data", DEFAULT_DB_NAME
-)
-# Privacy tag regex
 PRIVATE_RE = re.compile(r"<private>.*?</private>", re.DOTALL)
 PRIVATE_OPEN_RE = re.compile(r"<private>.*$", re.DOTALL)
 SECRET_PATTERNS = [
@@ -135,27 +111,6 @@ def _redact_structured(obj, budget: int = 500):
     return obj
 
 
-def _session_file(hook_session_id: str) -> str:
-    return os.path.join(
-        str(Path.home()),
-        ".claude",
-        "memory-mcp-data",
-        f"current_session-{hook_session_id}.json",
-    )
-
-
-def get_current_session(hook_session_id: str) -> dict:
-    """Read current session info from shared file."""
-    try:
-        path = _session_file(hook_session_id)
-        if os.path.exists(path):
-            with open(path, "r") as f:
-                return json.load(f)
-    except (json.JSONDecodeError, IOError):
-        pass
-    return {}
-
-
 def _mcp_call_succeeded(payload: dict) -> bool:
     """Use structured error bits when present; list-shaped PostToolUse fails open."""
     response = payload.get("tool_response")
@@ -198,9 +153,14 @@ def _memory_store_succeeded(payload: dict) -> bool:
     return _mcp_call_succeeded(payload)
 
 
+def _result_of(payload: dict):
+    for key in ("tool_response", "tool_output", "tool_result"):
+        if payload.get(key) is not None:
+            return payload[key]
+    return ""
+
+
 def main():
-    """Main entry point for PostToolUse hook."""
-    # Read hook payload from stdin
     try:
         raw = sys.stdin.read()
         if not raw.strip():
@@ -208,99 +168,42 @@ def main():
         payload = json.loads(raw)
     except (json.JSONDecodeError, IOError):
         return
-
     tool_name = payload.get("tool_name", "")
-    tool_input = payload.get("tool_input", {})
-    raw_tool_result = payload.get("tool_response")
-    if raw_tool_result is None:
-        raw_tool_result = payload.get("tool_output")
-    if raw_tool_result is None:
-        raw_tool_result = payload.get("tool_result", "")
-    tool_result = raw_tool_result
-
-    # Skip if no tool name
-    if not tool_name:
+    session_id = payload.get("session_id", "")
+    if not tool_name or not session_id:
         return
 
-    hook_session_id = payload.get("session_id", "")
-    if not hook_session_id:
-        return
-
-    db_path = os.environ.get("MEMORY_MCP_DB", DEFAULT_DB)
-    if not os.path.exists(db_path):
-        return
-
-    if isinstance(tool_result, (dict, list)):
-        tool_result = str(_redact_structured(tool_result))
-    elif isinstance(tool_result, str):
-        tool_result = strip_private(tool_result)
-
-    if isinstance(raw_tool_result, dict):
-        is_error = bool(
-            raw_tool_result.get("isError", raw_tool_result.get("success") is False)
-        )
-    elif isinstance(raw_tool_result, str):
-        is_error = "error" in tool_result.lower()[:200]
+    raw_result = _result_of(payload)
+    if isinstance(raw_result, dict):
+        is_error = bool(raw_result.get("isError", raw_result.get("success") is False))
+        result = str(_redact_structured(raw_result))
+    elif isinstance(raw_result, list):
+        is_error, result = False, str(_redact_structured(raw_result))
     else:
-        is_error = False
-
-    if isinstance(tool_input, (dict, list)):
-        tool_input = _redact_structured(tool_input)
-
-    try:
-        store = KVStore(db_path)
-    except Exception as exc:
-        sys.stderr.write(
-            f"post_tool_handler: KVStore init failed ({type(exc).__name__})\n"
-        )
-        return
+        result = strip_private(str(raw_result))
+        is_error = "error" in result.lower()[:200]
+    tool_input = payload.get("tool_input", {})
+    tool_input = _redact_structured(tool_input) if isinstance(tool_input, (dict, list)) else {}
 
     try:
+        now = oc.now_iso()
         if tool_name in RETRIEVAL_TOOLS and _mcp_call_succeeded(payload):
-            marker = store.get(f"prompt_marker:{hook_session_id}")
-            if marker and not store.set(
-                f"recall:{hook_session_id}:{marker}", "1", ttl=86400
-            ):
-                sys.stderr.write(
-                    "post_tool_handler: receipt write failed, KV store may be degraded\n"
-                )
-
-        now_iso = datetime.now(timezone.utc).isoformat()
-        if tool_name in EDIT_TOOLS and not (
-            isinstance(raw_tool_result, dict) and is_error
-        ):
-            if not store.set(f"last_edit_at:{hook_session_id}", now_iso, ttl=86400):
-                sys.stderr.write(
-                    "post_tool_handler: last_edit_at write failed, KV store may be degraded\n"
-                )
+            marker = oc.get(session_id, "marker")
+            if marker:
+                oc.put(session_id, f"recall-{marker}", "1")
+        edit_ok = tool_name in EDIT_TOOLS and not (isinstance(raw_result, dict) and is_error)
+        if edit_ok:
+            oc.put(session_id, "last_edit_at", now)
         elif tool_name in MEMORY_STORE_TOOLS and _memory_store_succeeded(payload):
-            if not store.set(f"last_save_at:{hook_session_id}", now_iso, ttl=86400):
-                sys.stderr.write(
-                    "post_tool_handler: last_save_at write failed, KV store may be degraded\n"
-                )
-
-        session_info = get_current_session(hook_session_id)
-        obs_session_id = session_info.get("session_id", "")
-        if obs_session_id:
-            bridge = ObservationBridge(kv_store=store)
-            if isinstance(tool_result, str) and len(tool_result) > 500:
-                tool_result = tool_result[:500] + "..."
-            bridge.capture_tool_use(
-                session_id=obs_session_id,
-                tool_name=tool_name,
-                tool_input=tool_input if isinstance(tool_input, dict) else {},
-                tool_result=str(tool_result) if tool_result else "",
-                is_error=is_error,
-                project=session_info.get("project", ""),
-            )
-    except Exception:
-        # Silent failure -- never block Claude Code
-        pass
-    finally:
-        try:
-            store.close()
-        except Exception:
-            pass
+            oc.put(session_id, "last_save_at", now)
+        oc.spool(session_id, {
+            "ts": now, "session": session_id, "agent": oc.agent_for(payload),
+            "project": os.path.basename(payload.get("cwd") or os.getcwd()), "tool": tool_name,
+            "input": json.dumps(tool_input, ensure_ascii=True)[:300], "result": result[:200], "error": is_error,
+            "file": tool_input.get("file_path", "") if isinstance(tool_input, dict) else "", "edit": edit_ok,
+        })
+    except OSError as exc:  # never block the client; say so once on stderr
+        oc.note(f"post_tool: hook-state write failed ({type(exc).__name__})")
 
 
 if __name__ == "__main__":
