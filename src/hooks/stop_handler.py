@@ -44,7 +44,10 @@ def waived(session_id: str, agent: str) -> bool:
     except oc.OwnerError as e:
         oc.note(f"save check skipped, owner not reachable ({str(e)[:160]})")
         return True
-    oc.put(session_id, "last_save_at", oc.now_iso())
+    try:
+        oc.put(session_id, "last_save_at", oc.now_iso())
+    except OSError:  # the waiver is consumed either way; this Stop is not blocked
+        oc.note("waiver used; save receipt not written")
     return True
 
 

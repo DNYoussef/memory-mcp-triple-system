@@ -45,14 +45,18 @@ def test_hooks_reach_the_store_only_through_the_owner():
     """Runtime and hooks must not resolve different stores. Since the owner cutover (2026-12-02) the hooks resolve
     no store file at all: they hold no DB path, import no store code, and call the owner's endpoint (B6 default
     http://127.0.0.1:47821/mcp), the same one the clients use."""
-    from src.hooks import owner_client, post_tool_handler, session_start_handler, stop_handler
+    import importlib
 
-    for mod in (post_tool_handler, session_start_handler, stop_handler):
+    hook_files = sorted(p for p in (REPO_ROOT / "src" / "hooks").glob("*.py") if p.name != "__init__.py")
+    assert len(hook_files) == 8, [p.name for p in hook_files]  # all of them: 6 hooks, owner_client, submit_spool
+    for path in hook_files:
+        mod = importlib.import_module(f"src.hooks.{path.stem}")
         assert not hasattr(mod, "DEFAULT_DB"), f"{mod.__name__} still names a store file"
-        source = Path(mod.__file__).read_text(encoding="utf-8")
-        for needle in ("KVStore", "memory-mcp-data", DEFAULT_DB_NAME):
+        source = path.read_text(encoding="utf-8")
+        for needle in ("KVStore", "memory-mcp-data", DEFAULT_DB_NAME, "sqlite3", "chromadb", "src.stores", "from .."):
             assert needle not in source, f"{mod.__name__} mentions {needle}"
-    assert '"http://127.0.0.1:47821/mcp"' in Path(owner_client.__file__).read_text(encoding="utf-8")
+    owner_client = (REPO_ROOT / "src" / "hooks" / "owner_client.py").read_text(encoding="utf-8")
+    assert '"http://127.0.0.1:47821/mcp"' in owner_client
 
 
 def test_runtime_uses_canonical_db_name():

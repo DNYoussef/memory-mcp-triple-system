@@ -6,10 +6,11 @@ save receipts, the observation spool, batches waiting to be stored) lives under 
 
   STATE/sessions/<sid>/<name>        one small file per value (marker, recall-<marker>, nudge-<marker>,
                                      last_edit_at, last_save_at, stop_nudge)
-  STATE/spool/<sid>/<ns>-<pid>.json  one observation per file (written whole, then renamed into place)
+  STATE/spool/<sid>/<ns>-<pid>-<hex>.json  one observation per file (written whole, then renamed into place)
   STATE/outbox/<batch>/              observations moved here to form one memory_store; payload.json once frozen
   STATE/held/<batch>/                a batch whose store outcome is unknown: kept, never resent automatically
   STATE/submit.log, STATE/held.log   one line per batch outcome
+  STATE/submit.lock                  byte-locked by the running submitter; the file stays, its age means nothing
 
 Environment (defaults are the production values of runbook B6):
   MEMORY_OWNER_URL     http://127.0.0.1:47821/mcp
@@ -34,6 +35,11 @@ TOKENS = Path(os.environ.get("MEMORY_OWNER_TOKENS", HOME / "tokens.json"))
 STATE = Path(os.environ.get("MEMORY_HOOK_STATE", HOME / "hook-state"))
 READ_TIMEOUT_S = 5.0
 KV_NOT_FOUND = "KEY NOT FOUND: no value is stored under this key"  # src/mcp/request_router.py KV_NOT_FOUND
+# Owner error replies (laneC work/p1e/front/owner.py). An unknown outcome is checked FIRST: owner.py's unknown_reply
+# also says "answers NOT STARTED" about the NEXT call, so a bare "NOT STARTED" substring would read it as a refusal.
+UNKNOWN_MARKS = ("OUTCOME UNKNOWN", "NOT SETTLED", "DURABILITY UNVERIFIED")  # last one: src/stores/durable_ack.MARK
+BUSY_PREFIX = "memory busy, call NOT STARTED:"
+DOWN_PREFIXES = ("memory unavailable, call NOT STARTED:", "call NOT STARTED:")
 
 
 class OwnerError(Exception):
@@ -53,8 +59,9 @@ def call(tool, arguments, agent, timeout=READ_TIMEOUT_S):
     """One authenticated tools/call as `agent` (countersign or keel). Returns the reply text; raises OwnerError."""
     try:
         token = json.loads(TOKENS.read_text(encoding="utf-8"))[agent]
-        assert isinstance(token, str) and token
-    except (OSError, ValueError, KeyError, TypeError, AssertionError) as e:
+        if not (isinstance(token, str) and token):
+            raise ValueError("empty or not a string")
+    except (OSError, ValueError, KeyError, TypeError) as e:
         raise OwnerError("notoken", f"no {agent} token in {TOKENS} ({type(e).__name__})")
     url = urlsplit(OWNER_URL)
     body = json.dumps({"jsonrpc": "2.0", "id": secrets.randbelow(10 ** 6), "method": "tools/call",
@@ -83,9 +90,11 @@ def call(tool, arguments, agent, timeout=READ_TIMEOUT_S):
     except (ValueError, KeyError, TypeError, AttributeError):
         raise OwnerError("unknown", f"unreadable reply (http {resp.status})")
     if res.get("isError"):
-        if "too many calls queued" in text:
+        if any(m in text for m in UNKNOWN_MARKS):
+            raise OwnerError("unknown", text[:200])
+        if text.startswith(BUSY_PREFIX):
             raise OwnerError("busy", text[:200])
-        if "NOT STARTED" in text:
+        if text.startswith(DOWN_PREFIXES):
             raise OwnerError("down", text[:200])
         raise OwnerError("error", text[:200])
     return text
@@ -123,14 +132,16 @@ def put(session_id, name, value):
 
 def spool(session_id, observation):
     d = STATE / "spool" / _safe(session_id)
-    write(d / f"{time.time_ns()}-{os.getpid()}.json", json.dumps(observation, ensure_ascii=True))
+    name = f"{time.time_ns()}-{os.getpid()}-{secrets.token_hex(4)}.json"
+    write(d / name, json.dumps(observation, ensure_ascii=True))
 
 
 def obs_files(folder):
-    """Observation files in one spool or outbox folder, oldest first (names start with time_ns)."""
+    """Observation files in one spool or outbox folder, oldest first (names start with time_ns; a random suffix keeps
+    same-tick names apart)."""
     try:
         return sorted((p for p in folder.iterdir() if p.name[0].isdigit() and p.suffix == ".json"),
-                      key=lambda p: int(p.name.split("-", 1)[0]))
+                      key=lambda p: (int(p.name.split("-", 1)[0]), p.name))
     except OSError:
         return []
 

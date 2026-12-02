@@ -18,7 +18,7 @@ try:  # imported as the src.hooks package (tests, tools)
 except ImportError:  # run as a script from the flat installed folder (the hook entries)
     import owner_client as oc
 
-START = time.monotonic()
+START = time.monotonic()  # main() takes it again; this value serves importers that call the helpers directly
 TIMEOUT_S = 10.0  # context_retrieve only; every other owner read uses oc.READ_TIMEOUT_S (5 s)
 BUDGET_S = 13.0  # all owner reads of this hook, from process start; the entry allows 15 s
 AGENT = "countersign"  # set once by main() from the payload: keel for Codex
@@ -85,7 +85,8 @@ def _emit_context(context: str, payload: dict | None = None) -> None:
 
 
 def main():
-    global AGENT
+    global AGENT, START
+    START = time.monotonic()
     payload = {}
     try:
         raw = sys.stdin.read()

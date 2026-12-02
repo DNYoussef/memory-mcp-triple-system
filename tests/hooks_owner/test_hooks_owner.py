@@ -4,8 +4,10 @@ Run:  C:/Python312/python.exe -s -B -m unittest discover -s tests/hooks_owner -v
 Env:  HOOKS_DIR (default src/hooks of this checkout), HOOK_PY (default this interpreter).
 Every hook process gets USERPROFILE/HOME pointed at a temp folder, so no default path can reach a real one.
 """
+import ast
 import hashlib
 import json
+import msvcrt
 import os
 import shutil
 import socket
@@ -24,6 +26,7 @@ PY = os.environ.get("HOOK_PY", sys.executable)
 LANE = Path(r"D:/Projects/_scratch/memory-mcp-fix-2026-11-15/laneC")
 OLD_HOOK = LANE / "wt-int" / "src" / "hooks" / "prompt_marker_handler.py"  # red control: a hook that opens the store
 OLD_PY = LANE / "work" / "p1a" / "venv-d2c" / "Scripts" / "python.exe"
+OWNER_PY = Path(os.environ.get("OWNER_PY", LANE / "work" / "p1e" / "front" / "owner.py"))  # the real owner's replies
 NOT_FOUND = "KEY NOT FOUND: no value is stored under this key"
 SEARCH = "mcp__memory-mcp__unified_search"
 STORE = "mcp__memory-mcp__memory_store"
@@ -34,7 +37,9 @@ class FakeOwner:
 
     def __init__(self, tokens):
         self.tokens, self.kv, self.calls, self.mode, self.hang_s = tokens, {}, [], "ok", 0
+        self.posts = 0  # every request, refused ones included
         self.hang_only = None  # a tool name: only that tool hangs
+        self.script = {}  # tool name -> (text, isError): a fixed reply, e.g. one of owner.py's own texts
         owner = self
 
         class H(BaseHTTPRequestHandler):
@@ -42,6 +47,7 @@ class FakeOwner:
                 pass
 
             def do_POST(self):
+                owner.posts += 1
                 body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
                 who = [n for n, t in owner.tokens.items() if self.headers.get("Authorization") == "Bearer " + t]
                 if not who:
@@ -67,6 +73,10 @@ class FakeOwner:
         threading.Thread(target=self.srv.serve_forever, daemon=True).start()
 
     def answer(self, name, a):
+        if name == "probe":  # echo: lets a test feed any reply text through owner_client.call
+            return a["text"], a["err"]
+        if name in self.script:
+            return self.script[name]
         if self.mode == "busy":
             return "memory busy, call NOT STARTED: too many calls queued", True
         if self.mode == "hang" and self.hang_only in (None, name):
@@ -102,6 +112,50 @@ def dead_url():
     return f"http://127.0.0.1:{port}/mcp"
 
 
+def owner_texts():
+    """(unknown, refusals) from the real owner.py itself, so the fake owner cannot drift from it.
+    unknown: unknown_reply variants made by owner.py's own function (parsed, not imported: owner.py needs the
+    owner's venv). refusals: every literal in owner.py that says "call NOT STARTED:" (queue full, unavailable,
+    client left), with any f-string field shown as X."""
+    tree = ast.parse(OWNER_PY.read_text(encoding="utf-8"))
+    keep = [n for n in tree.body if (isinstance(n, ast.FunctionDef) and n.name == "unknown_reply")
+            or (isinstance(n, ast.Assign)
+                and {getattr(t, "id", "") for t in n.targets} & {"LOCAL_TOOLS", "RECORDED_WRITES"})]
+    ns = {}
+    exec(compile(ast.Module(body=keep, type_ignores=[]), str(OWNER_PY), "exec"), ns)
+    unknown = [ns["unknown_reply"](tool, "worker exited", gone, avail, rec)
+               for tool in ("memory_store", "kv_set", "beads_ready_tasks") for gone in (False, True)
+               for avail in (True, False) for rec in ("", " Outcome record: 1 of 2 chunks read back.")]
+    refusals = set()
+    for n in ast.walk(tree):
+        if isinstance(n, ast.JoinedStr):
+            text = "".join(v.value if isinstance(v, ast.Constant) else "X" for v in n.values)
+        elif isinstance(n, ast.Constant) and isinstance(n.value, str):
+            text = n.value
+        else:
+            continue
+        if "call NOT STARTED:" in text:
+            refusals.add(text)
+    return unknown, sorted(refusals)
+
+
+def lock_held(state):
+    """True while a submitter holds submit.lock (probed with the same byte lock, released at once)."""
+    try:
+        fd = os.open(state / "submit.lock", os.O_RDWR)
+    except FileNotFoundError:
+        return False
+    try:
+        msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
+    except OSError:
+        return True
+    else:
+        msvcrt.locking(fd, msvcrt.LK_UNLCK, 1)
+        return False
+    finally:
+        os.close(fd)
+
+
 def tree_digest(folder):
     out = []
     for p in sorted(Path(folder).rglob("*")):
@@ -129,9 +183,9 @@ class Base(unittest.TestCase):
 
     def tearDown(self):
         self.owner.close()
-        # the stop hook's detached submitter may still be closing its lock; give it a moment
+        # the stop hook's detached submitter may still be running; give it a moment
         for _ in range(50):
-            if not (self.state / "submit.lock").exists():
+            if not lock_held(self.state):
                 break
             time.sleep(0.1)
         shutil.rmtree(self.tmp, ignore_errors=True)
@@ -151,6 +205,20 @@ class Base(unittest.TestCase):
 
     def submit(self):
         return self.run_hook("submit_spool.py", {}, timeout=60)
+
+    def start_submit(self):
+        """A submitter as a child of this test (Popen); the test waits for it or kills it, nothing else."""
+        p = subprocess.Popen([PY, "-s", "-B", str(HOOKS / "submit_spool.py")], stdin=subprocess.DEVNULL,
+                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, env=self.env(),
+                             cwd=str(self.tmp))
+        self.addCleanup(lambda: p.poll() is None and (p.kill(), p.wait()))
+        return p
+
+    def wait_for(self, cond, timeout=30):
+        end = time.monotonic() + timeout
+        while not cond():
+            self.assertLess(time.monotonic(), end, "condition not reached")
+            time.sleep(0.05)
 
     def post(self, sid, tool, tool_input=None, response="ok", **kw):
         return self.run_hook("post_tool_handler.py", dict(session_id=sid, tool_name=tool, cwd=str(self.tmp / "proj"),
@@ -280,11 +348,144 @@ class TestSpool(Base):
         r = self.run_hook("stop_handler.py", {"session_id": "s-det"})
         self.assertEqual(r.returncode, 0, r.stderr)
         for _ in range(200):
-            if self.pending() == 0 and not (self.state / "submit.lock").exists():
+            if self.pending() == 0 and not lock_held(self.state):
                 break
             time.sleep(0.1)
         self.assertEqual(len(self.owner.named("memory_store")), 1)
         self.assertEqual(self.pending(), 0)
+
+
+class TestOwnerReplies(Base):
+    """The real owner's reply texts (owner.py) through owner_client.call and the submitter (Assayer round 1 #1)."""
+
+    def setUp(self):
+        if not OWNER_PY.exists():
+            self.skipTest(f"owner.py not found at {OWNER_PY} (set OWNER_PY)")
+        super().setUp()
+        self.unknown, self.refusals = owner_texts()
+
+    def test_owner_texts_found(self):  # positive control for the generator: the trap and the refusals are there
+        self.assertTrue(any("NOT STARTED" in t and "OUTCOME UNKNOWN" in t for t in self.unknown))
+        self.assertTrue(any(t.startswith("memory busy, call NOT STARTED:") for t in self.refusals))
+        self.assertTrue(any(t.startswith("memory unavailable, call NOT STARTED:") for t in self.refusals))
+        self.assertTrue(any(t.startswith("call NOT STARTED:") for t in self.refusals))
+
+    def test_every_owner_reply_is_classified(self):
+        code = ("import json,sys; sys.path.insert(0, sys.argv[1]); import owner_client as oc\n"
+                "out = []\n"
+                "for t in json.loads(sys.stdin.read()):\n"
+                "    try:\n"
+                "        oc.call('probe', {'text': t, 'err': True}, 'countersign'); out.append('ok')\n"
+                "    except oc.OwnerError as e:\n"
+                "        out.append(e.kind)\n"
+                "print(json.dumps(out))")
+        texts = self.unknown + self.refusals
+        r = subprocess.run([PY, "-s", "-B", "-c", code, str(HOOKS)], input=json.dumps(texts), text=True,
+                           capture_output=True, env=self.env(), timeout=60, cwd=str(self.tmp))
+        self.assertEqual(r.returncode, 0, r.stderr[-800:])
+        kinds = json.loads(r.stdout)
+        want = (["unknown"] * len(self.unknown)
+                + ["busy" if t.startswith("memory busy") else "down" for t in self.refusals])
+        self.assertEqual(list(zip(texts, kinds)), list(zip(texts, want)))
+
+    def test_owner_unknown_reply_is_held_never_resent(self):
+        # owner.py's reply after a worker fault on memory_store; it also says "answers NOT STARTED" (the next call)
+        store_texts = self.unknown[:8]  # owner_texts makes the 8 memory_store variants first
+        text = [t for t in store_texts if t.startswith("memory worker stopped (") and "answers NOT STARTED" in t][0]
+        for i in range(3):
+            self.post("s-ou", "Bash", {"command": f"ou {i}"})
+        self.owner.script["memory_store"] = (text, True)
+        self.submit()
+        self.assertEqual(len(self.held()), 1, "an OUTCOME UNKNOWN batch must be held")
+        self.assertIn("unknown", (self.state / "held.log").read_text())
+        self.owner.script.clear()
+        self.submit()
+        self.assertEqual(len(self.owner.named("memory_store")), 1, "an OUTCOME UNKNOWN batch was resent")
+        self.assertEqual(self.pending(), 0)
+
+
+class TestSubmitterLock(Base):
+    """One submitter at a time (Keel round 1 #1): never two runs, never a live run evicted, a dead run's lock freed."""
+
+    def test_concurrent_submitters_store_each_batch_once(self):
+        for s in ("s-c1", "s-c2"):
+            for i in range(3):
+                self.post(s, "Bash", {"command": f"{s} {i}"})
+        self.owner.mode, self.owner.hang_s, self.owner.hang_only = "hang", 1, "memory_store"
+        procs = [self.start_submit() for _ in range(4)]
+        self.assertEqual([p.wait(timeout=60) for p in procs], [0] * 4)
+        names = [c[2]["metadata"]["hook_batch"] for c in self.owner.named("memory_store")]
+        self.assertEqual(len(names), 2, names)
+        self.assertEqual(len(set(names)), 2, "a batch was stored twice")
+        self.assertEqual((self.pending(), self.held()), (0, []))
+
+    def test_aged_lock_of_live_submitter_is_not_taken(self):
+        for i in range(3):
+            self.post("s-age", "Bash", {"command": f"a {i}"})
+        self.owner.mode, self.owner.hang_s, self.owner.hang_only = "hang", 4, "memory_store"
+        a = self.start_submit()
+        self.wait_for(lambda: self.owner.named("memory_store"))
+        old = time.time() - 10 ** 6  # the lock file looks ancient while its holder is alive
+        os.utime(self.state / "submit.lock", (old, old))
+        b = self.submit()
+        self.assertEqual(b.returncode, 0, b.stderr)
+        self.assertEqual(a.wait(timeout=60), 0, "the first run failed (its lock was taken)")
+        self.assertEqual(len(self.owner.named("memory_store")), 1)
+        self.assertEqual((self.pending(), self.held()), (0, []), "the second run took the live run's batch")
+        log = (self.state / "submit.log").read_text()
+        self.assertIn("STORED", log)
+        self.assertNotIn("ERROR", log)
+
+    def test_killed_submitter_frees_lock_and_its_batch_is_held(self):
+        for i in range(3):
+            self.post("s-kill", "Bash", {"command": f"k {i}"})
+        self.owner.mode, self.owner.hang_s, self.owner.hang_only = "hang", 8, "memory_store"
+        a = self.start_submit()
+        self.wait_for(lambda: self.owner.named("memory_store"))
+        (self.tmp / "submitter-a.pid").write_text(str(a.pid))  # our own child, killed by its recorded PID
+        a.kill()
+        a.wait(timeout=30)
+        self.owner.mode = "ok"
+        self.assertFalse(lock_held(self.state), "a killed submitter still holds the lock")
+        self.submit()
+        self.assertEqual(len(self.held()), 1, "the killed run's sent batch must be held")
+        self.assertIn("an earlier run sent it", (self.state / "held.log").read_text())
+        for i in range(3):
+            self.post("s-kill2", "Bash", {"command": f"k2 {i}"})
+        self.submit()
+        self.assertEqual(len(self.owner.named("memory_store")), 2, "held batch resent, or the next run locked out")
+        self.assertEqual(self.pending(), 0)
+
+
+class TestSameTick(Base):
+    """Names stay apart when the clock does not move (Assayer round 1 #3): 2 * BATCH_N files in one time_ns."""
+
+    PRELUDE = ("import json, sys; from unittest import mock; sys.path.insert(0, sys.argv[1]); "
+               "import owner_client as oc, submit_spool as sp; N = sp.BATCH_N; "
+               "tick = mock.patch('time.time_ns', return_value=1796000000000000000); "
+               "obs = lambda i: dict(ts='2026-12-02T00:00:00+00:00', session='s', tool='Read', input=str(i)); ")
+
+    def run_py(self, code):
+        r = subprocess.run([PY, "-s", "-B", "-c", code, str(HOOKS)], text=True, capture_output=True, env=self.env(),
+                           timeout=60, cwd=str(self.tmp))
+        self.assertEqual(r.returncode, 0, r.stderr[-800:])
+        return json.loads(r.stdout)
+
+    def test_spool_names_apart_in_one_tick(self):
+        out = self.run_py(self.PRELUDE + "tick.start(); [oc.spool('s-tick', obs(i)) for i in range(2 * N)]; "
+                          "print(json.dumps([N, len(oc.obs_files(oc.STATE / 'spool' / 's-tick'))]))")
+        self.assertEqual(out, [3, 6], "observations written in one tick overwrote each other")
+
+    def test_batch_names_apart_in_one_tick(self):
+        d = self.state / "spool" / "s-tick"
+        d.mkdir(parents=True)
+        for i in range(6):  # 2 * BATCH_N distinct files
+            (d / f"{1796000000000000000 + i}-1.json").write_text(json.dumps(
+                dict(ts="2026-12-02T00:00:00+00:00", session="s", tool="Read", input=str(i))))
+        out = self.run_py(self.PRELUDE + "tick.start(); sp.form_batches(); "
+                          "print(json.dumps(sorted(len(oc.obs_files(b)) for b in oc.dirs(oc.STATE / 'outbox'))))")
+        self.assertEqual(out, [3, 3])
+        self.assertEqual(self.pending(), 6)
 
 
 class TestStop(Base):
@@ -340,6 +541,26 @@ class TestStop(Base):
         self.assertEqual(r.returncode, 0)
         self.assertIn("DOWN (notoken)", r.stdout)
 
+    def test_waiver_with_unwritable_receipt_still_fails_open(self):
+        s = "s-rx"
+        self.post(s, "Edit", {"file_path": "a.py"})
+        self.owner.kv[f"skip:{s}"] = "docs only"
+        (self.state / "sessions" / s / "last_save_at").mkdir(parents=True)  # the receipt cannot be written
+        r = self.run_hook("stop_handler.py", {"session_id": s, "turn_id": "t"})
+        self.assertEqual(r.returncode, 0, r.stderr[-400:])
+        self.assertEqual(json.loads(r.stdout), {})
+        self.assertNotIn("Traceback", r.stderr)
+
+    def test_empty_token_sends_nothing_even_with_asserts_off(self):
+        self.tokfile.write_text(json.dumps({"countersign": "", "keel": "k" * 43}))
+        code = ("import sys; sys.path.insert(0, sys.argv[1]); import owner_client as oc\n"
+                "try:\n    oc.call('kv_get', {'key': 'x'}, 'countersign')\n"
+                "except oc.OwnerError as e:\n    print(e.kind)")
+        r = subprocess.run([PY, "-O", "-s", "-B", "-c", code, str(HOOKS)], text=True, capture_output=True,
+                           env=self.env(), timeout=60, cwd=str(self.tmp))
+        self.assertEqual(r.stdout.strip(), "notoken", r.stderr[-400:])
+        self.assertEqual(self.owner.posts, 0, "an empty token was sent to the owner")
+
     def test_codex_stop_prints_json(self):
         r = self.run_hook("stop_handler.py", {"session_id": "s-cx", "turn_id": "t1"})
         self.assertEqual(r.returncode, 0)
@@ -387,6 +608,17 @@ class TestContext(Base):
         self.assertIn("## Ready Tasks (Beads)", ctx)
         self.assertTrue(ctx.rstrip().endswith("## Memory Store: ARMED"), "the verdict must stay last")
         self.assertEqual({c[0] for c in self.owner.named("beads_ready_tasks")}, {"keel"})
+
+    def test_session_start_budget_starts_in_main(self):
+        # imported long before main() runs (as a tool or test would): the 13 s read budget must count from main()
+        code = ("import io, sys, time; sys.path.insert(0, sys.argv[1]); import session_start_handler as h\n"
+                "h.START = time.monotonic() - 100\n"
+                "sys.stdin = io.StringIO(sys.argv[2]); h.main()")
+        r = subprocess.run([PY, "-s", "-B", "-c", code, str(HOOKS), json.dumps({"session_id": "s1",
+                            "cwd": str(self.tmp)})], text=True, capture_output=True, env=self.env(), timeout=60,
+                           cwd=str(self.tmp))
+        self.assertIn("## Memory Store: ARMED", r.stdout, r.stderr[-400:])
+        self.assertIn("BEADS-TASK-TEXT", r.stdout, "the beads read was skipped: budget counted from import")
 
     def test_session_start_owner_down(self):
         self.url = dead_url()
