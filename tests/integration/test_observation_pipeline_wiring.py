@@ -41,15 +41,18 @@ def test_canonical_db_name_is_agent_kv():
     assert DEFAULT_DB_NAME == "agent_kv.db"
 
 
-def test_hook_default_db_uses_canonical_name():
-    """The capture hooks must target the canonical DB filename."""
-    from src.hooks import post_tool_handler, session_start_handler, stop_handler
+def test_hooks_reach_the_store_only_through_the_owner():
+    """Runtime and hooks must not resolve different stores. Since the owner cutover (2026-12-02) the hooks resolve
+    no store file at all: they hold no DB path, import no store code, and call the owner's endpoint (B6 default
+    http://127.0.0.1:47821/mcp), the same one the clients use."""
+    from src.hooks import owner_client, post_tool_handler, session_start_handler, stop_handler
 
     for mod in (post_tool_handler, session_start_handler, stop_handler):
-        assert os.path.basename(mod.DEFAULT_DB) == DEFAULT_DB_NAME, (
-            f"{mod.__name__}.DEFAULT_DB={mod.DEFAULT_DB} drifted from "
-            f"{DEFAULT_DB_NAME}"
-        )
+        assert not hasattr(mod, "DEFAULT_DB"), f"{mod.__name__} still names a store file"
+        source = Path(mod.__file__).read_text(encoding="utf-8")
+        for needle in ("KVStore", "memory-mcp-data", DEFAULT_DB_NAME):
+            assert needle not in source, f"{mod.__name__} mentions {needle}"
+    assert '"http://127.0.0.1:47821/mcp"' in Path(owner_client.__file__).read_text(encoding="utf-8")
 
 
 def test_runtime_uses_canonical_db_name():
@@ -130,23 +133,13 @@ def test_post_tool_handler_captures_observation(tmp_path, monkeypatch):
     Proves the handler logic is healthy -- so the empty timeline was wiring,
     not a broken handler.
     """
+    from src.hooks import owner_client as oc
     from src.hooks import post_tool_handler as h
 
-    db = tmp_path / DEFAULT_DB_NAME
-    session_file = tmp_path / "current_session.json"
     canary = "CANARY-hook-b2e1d8"
-
-    store = KVStore(str(db))
-    session = Session(project="hook-test")
-    store.create_session(session.to_dict())
-    store.close()
-
-    session_file.write_text(
-        json.dumps({"session_id": session.session_id, "project": "hook-test"})
-    )
-
-    monkeypatch.setattr(h, "_session_file", lambda _: str(session_file))
-    monkeypatch.setenv("MEMORY_MCP_DB", str(db))
+    # Since the owner cutover (2026-12-02) PostToolUse persists the observation to the hook spool (hook-state);
+    # submit_spool.py stores spooled observations through the owner as session summaries.
+    monkeypatch.setattr(oc, "STATE", tmp_path / "hook-state")
     payload = json.dumps(
         {
             "session_id": "hook-test-session",
@@ -159,11 +152,10 @@ def test_post_tool_handler_captures_observation(tmp_path, monkeypatch):
 
     h.main()
 
-    store = KVStore(str(db))
-    obs = store.get_observations(session_id=session.session_id)
-    store.close()
+    obs = [json.loads(p.read_text(encoding="utf-8"))
+           for p in oc.obs_files(oc.STATE / "spool" / "hook-test-session")]
     assert any(
-        canary in o["content"] for o in obs
+        canary in o["input"] for o in obs
     ), "PostToolUse handler did not persist the observation"
 
 

@@ -7,7 +7,25 @@ import sys
 from pathlib import Path
 
 from src.hooks import post_tool_handler
-from src.stores.kv_store import KVStore
+
+
+def _spool_state(tmp_path, monkeypatch):
+    """Since the owner cutover (2026-12-02) PostToolUse writes its redacted observation to the hook spool
+    (owner_client.STATE), not to the store; the redaction must hold there."""
+    from src.hooks import owner_client
+
+    monkeypatch.setattr(owner_client, "STATE", tmp_path / "hook-state")
+
+
+def _spooled(hook_session_id):
+    """The session's spooled observations in the old observation shape: content = input + result."""
+    from src.hooks import owner_client
+
+    out = []
+    for f in owner_client.obs_files(owner_client.STATE / "spool" / hook_session_id):
+        o = json.loads(f.read_text(encoding="utf-8"))
+        out.append({"content": o["input"] + "\n" + o["result"], "metadata": {"is_error": o["error"]}})
+    return out
 
 
 def test_vector_search_validation_survives_python_optimized_mode():
@@ -74,16 +92,7 @@ else:
 def test_post_tool_hook_redacts_secret_output_and_preserves_normal_text(
     tmp_path, monkeypatch
 ):
-    db_path = tmp_path / "agent_kv.db"
-    session_file = tmp_path / "current_session.json"
-    KVStore(str(db_path)).close()
-    session_file.write_text(
-        json.dumps({"session_id": "phase4-session", "project": "memory-mcp"}),
-        encoding="utf-8",
-    )
-
-    monkeypatch.setenv("MEMORY_MCP_DB", str(db_path))
-    monkeypatch.setattr(post_tool_handler, "_session_file", lambda _: str(session_file))
+    _spool_state(tmp_path, monkeypatch)
     monkeypatch.setattr(
         sys,
         "stdin",
@@ -111,11 +120,7 @@ def test_post_tool_hook_redacts_secret_output_and_preserves_normal_text(
 
     post_tool_handler.main()
 
-    store = KVStore(str(db_path))
-    try:
-        observations = store.get_observations(session_id="phase4-session")
-    finally:
-        store.close()
+    observations = _spooled("phase4-hook-session")
 
     assert len(observations) == 1
     content = observations[0]["content"]
@@ -155,15 +160,7 @@ def test_structured_redaction_handles_multiple_keys_and_stable_placeholders():
 
 
 def test_dict_failure_records_error_observation(tmp_path, monkeypatch):
-    db_path = tmp_path / "agent_kv.db"
-    session_file = tmp_path / "current_session.json"
-    KVStore(str(db_path)).close()
-    session_file.write_text(
-        json.dumps({"session_id": "error-session", "project": "memory-mcp"}),
-        encoding="utf-8",
-    )
-    monkeypatch.setenv("MEMORY_MCP_DB", str(db_path))
-    monkeypatch.setattr(post_tool_handler, "_session_file", lambda _: str(session_file))
+    _spool_state(tmp_path, monkeypatch)
     monkeypatch.setattr(
         sys,
         "stdin",
@@ -180,25 +177,13 @@ def test_dict_failure_records_error_observation(tmp_path, monkeypatch):
     )
 
     post_tool_handler.main()
-    store = KVStore(str(db_path))
-    try:
-        observations = store.get_observations(session_id="error-session")
-    finally:
-        store.close()
+    observations = _spooled("error-hook-session")
     assert len(observations) == 1
     assert observations[0]["metadata"]["is_error"] is True
 
 
 def test_builtin_failure_records_error_observation(tmp_path, monkeypatch):
-    db_path = tmp_path / "agent_kv.db"
-    session_file = tmp_path / "current_session.json"
-    KVStore(str(db_path)).close()
-    session_file.write_text(
-        json.dumps({"session_id": "builtin-error-session", "project": "memory-mcp"}),
-        encoding="utf-8",
-    )
-    monkeypatch.setenv("MEMORY_MCP_DB", str(db_path))
-    monkeypatch.setattr(post_tool_handler, "_session_file", lambda _: str(session_file))
+    _spool_state(tmp_path, monkeypatch)
     monkeypatch.setattr(
         sys,
         "stdin",
@@ -215,25 +200,13 @@ def test_builtin_failure_records_error_observation(tmp_path, monkeypatch):
     )
 
     post_tool_handler.main()
-    store = KVStore(str(db_path))
-    try:
-        observations = store.get_observations(session_id="builtin-error-session")
-    finally:
-        store.close()
+    observations = _spooled("builtin-error-hook-session")
     assert len(observations) == 1
     assert observations[0]["metadata"]["is_error"] is True
 
 
 def test_post_tool_hook_redacts_legacy_string_output(tmp_path, monkeypatch):
-    db_path = tmp_path / "agent_kv.db"
-    session_file = tmp_path / "current_session.json"
-    KVStore(str(db_path)).close()
-    session_file.write_text(
-        json.dumps({"session_id": "legacy-session", "project": "memory-mcp"}),
-        encoding="utf-8",
-    )
-    monkeypatch.setenv("MEMORY_MCP_DB", str(db_path))
-    monkeypatch.setattr(post_tool_handler, "_session_file", lambda _: str(session_file))
+    _spool_state(tmp_path, monkeypatch)
     monkeypatch.setattr(
         sys,
         "stdin",
@@ -253,11 +226,7 @@ def test_post_tool_hook_redacts_legacy_string_output(tmp_path, monkeypatch):
     )
 
     post_tool_handler.main()
-    store = KVStore(str(db_path))
-    try:
-        content = store.get_observations(session_id="legacy-session")[0]["content"]
-    finally:
-        store.close()
+    content = _spooled("legacy-hook-session")[0]["content"]
     assert "normal output" in content
     assert "legacy-secret" not in content
     assert "private-secret" not in content
