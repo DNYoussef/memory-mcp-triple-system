@@ -17,18 +17,18 @@ except ImportError:  # run as a script from the flat installed folder (the hook 
 
 
 def _codex_success(payload: dict) -> None:
-    if "turn_id" in payload:
+    if oc.is_codex(payload):
         sys.stdout.write("{}\n")
         sys.stdout.flush()
 
 
 def _memory_tool(payload: dict, name: str) -> str:
-    separator = "_" if "turn_id" in payload else "-"
+    separator = "_" if oc.is_codex(payload) else "-"
     return f"mcp__memory{separator}mcp__{name}"
 
 
 def _remedy_lead(payload: dict) -> str:
-    if "turn_id" in payload:
+    if oc.is_codex(payload):
         return "Call "
     return "Load a remedy with ToolSearch, then call "
 
@@ -68,14 +68,19 @@ def main():
             oc.put(session_id, "stop_nudge", "1")  # receipt for the live hook verifier
         except OSError:
             oc.note("stop nudge receipt not written")
-        sys.stderr.write(
+        message = (
             "Memory gate: this session has an edit newer than your last saved memory. "
             + _remedy_lead(payload)
             + _memory_tool(payload, "memory_store")
             + '(text="<distilled lesson or decision>") or '
             + _memory_tool(payload, "kv_set")
-            + f'(key="skip:{session_id}", value="<reason>", ttl=86400) before stopping.\n'
+            + f'(key="skip:{session_id}", value="<reason>", ttl=86400) before stopping.'
         )
+        if oc.is_codex(payload):  # Codex ends a turn on exit 2 unseen; a JSON block decision continues it
+            sys.stdout.write(json.dumps({"decision": "block", "reason": message}) + "\n")
+            sys.stdout.flush()
+            return
+        sys.stderr.write(message + "\n")
         sys.exit(2)
     if oc.pending()[0]:
         oc.spawn_submitter()

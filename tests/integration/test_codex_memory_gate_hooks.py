@@ -185,16 +185,16 @@ def test_codex_stop_emits_json_on_success_and_exact_remedy_on_block(
     assert json.loads(stdout) == {}
     assert len(owner.calls) == n
 
+    # Codex blocks with a JSON decision on stdout, exit 0: codex-cli 0.153 ends the turn on exit 2 without showing
+    # stderr to the model (real-client rehearsal 2026-12-02, work/hooks-owner/rc/probe-202118)
     oc.put(session_id, "last_edit_at", datetime.now(timezone.utc).isoformat())
-    with pytest.raises(SystemExit) as exc:
-        _invoke(stop_handler, {**codex_stop, "session_id": session_id}, monkeypatch)
-    assert exc.value.code == 2
-    stdout = sys.stdout.text()
-    stderr = sys.stderr.getvalue()
-    assert stdout == ""
-    assert "ToolSearch" not in stderr
-    assert "mcp__memory_mcp__memory_store" in stderr
-    assert "mcp__memory_mcp__kv_set" in stderr
+    stdout, stderr = _invoke(stop_handler, {**codex_stop, "session_id": session_id}, monkeypatch)
+    block = json.loads(stdout)
+    assert block["decision"] == "block"
+    assert "ToolSearch" not in block["reason"]
+    assert "mcp__memory_mcp__memory_store" in block["reason"]
+    assert "mcp__memory_mcp__kv_set" in block["reason"]
+    assert stderr == ""
     assert oc.get(session_id, "stop_nudge") == "1"
 
     claude_session = "claude-stop-session"

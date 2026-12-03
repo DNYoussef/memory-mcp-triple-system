@@ -52,8 +52,14 @@ class OwnerError(Exception):
         self.kind = kind
 
 
+def is_codex(payload):
+    """Codex sends model on every hook event and turn_id on turn events; its SessionStart has no turn_id. Claude sends
+    neither (payloads captured from claude 2.1.334 and codex-cli 0.153 on 2026-12-02)."""
+    return "turn_id" in payload or "model" in payload
+
+
 def agent_for(payload):
-    return "keel" if "turn_id" in payload else "countersign"  # Codex payloads carry turn_id; Claude's do not
+    return "keel" if is_codex(payload) else "countersign"
 
 
 def call(tool, arguments, agent, timeout=READ_TIMEOUT_S):
