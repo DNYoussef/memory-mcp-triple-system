@@ -270,9 +270,17 @@ def handle_memory_store(
         tagging_info = f"Tagged: WHO={enriched_metadata['agent_name']}, PROJECT={_recorded_project(result)}"
         lifecycle_info = f"Lifecycle: {result.get('lifecycle_tier', 'hot')}"
         chunk_info = f"Chunks: {', '.join(result.get('chunk_ids', []))}"
-        notices = "\nStatus: already stored (verified, nothing changed)" if result.get("status") == "already_stored" else ""
+        decision = _capture_decision(text, metadata, filled, result, tool)
+        repeat = result.get("status") == "already_stored"
+        repaired = repeat and decision == "captured"  # the note was in, its decision observation was not
+        notices = ""
+        if repeat:
+            notices = "\nStatus: " + ("note already stored and verified" if repaired else "already stored (verified, nothing changed)")
         notices += f"\nAuto-filled: {', '.join(filled)}" if filled else ""
-        notices += _capture_decision(arguments, metadata, filled, result, tool)
+        if decision == "captured":
+            notices += "\nDecision: captured" + (" (the observation was missing and is written now)" if repaired else "")
+        elif decision:
+            notices += f"\nDecision capture {decision}; repeat this call to retry"
         # Belief lines come last, and only when beliefs were given.
         beliefs = result.get("beliefs")
         if beliefs is not None:
@@ -301,36 +309,48 @@ def handle_memory_store(
         return _text_result(f"Memory store error: {e}", True)
 
 
-def _capture_decision(arguments, metadata, filled, result, tool) -> str:
+def _capture_decision(text, metadata, filled, result, tool) -> str:
     """A stored note tagged metadata type=decision also becomes one decision observation, with its why, which
     observation_timeline lists. main's PostToolUse hook wrote that row; the owner is the only writer now, so the
-    store handler writes it. The row's session_id is the note's first chunk id (content-derived), and the bridge
-    skips content it already holds for that id: a repeat of the note adds nothing, and a repeat after a failed
-    capture writes the missing row. Returns the reply line; a failure never fails the store."""
+    store handler writes it. The row belongs to the note: its id is fixed by the note's first chunk id
+    (content-derived) and it is inserted only if absent, so a repeat of the note, however the call is written,
+    adds nothing and replaces nothing, and a repeat after a failed capture writes the missing row. Only fields
+    built here are kept, each one redacted; no caller key is stored. A failure never fails the store.
+    Returns "" (not a decision, or the row is there), "captured", or "failed (<error type>)"."""
     if str(metadata.get("type", "")).lower() != "decision":
         return ""
     try:
-        from ..hooks.post_tool_handler import strip_private  # the hooks' secret patterns, kept in one place
-        from ..services.observation_bridge import ObservationBridge
+        from ..hooks.post_tool_handler import _redact_structured, strip_private  # the hooks' secret patterns
+        from ..models.observation_types import Observation, ObservationType
+
+        def clean(value) -> str:
+            return (strip_private(value) if isinstance(value, str) else str(_redact_structured(value)))[:200]
+
+        def row():
+            return store.get_observations(session_id=note, obs_type="decision", limit=1)
 
         note, store = result["chunk_ids"][0], tool.kv_store
-        why = "" if "why" in filled else strip_private(str(metadata.get("why") or ""))[:200]
-        obs = ObservationBridge(kv_store=store).capture_tool_use(
-            session_id=note,
-            tool_name="memory_store",
-            tool_input=arguments,  # only its keys are recorded
-            tool_result=strip_private(str(arguments.get("text", "")))[:200],
-            project=_recorded_project(result),
-            memory_meta={"type": "decision", "why": why},
-        )
-        if obs is None:  # this note's row is already there
+        if row():
             return ""
-        if not store.observation_exists(note, obs.content):  # store_observation only returns False on failure
+        project = (result.get("metadata") or {}).get("project")
+        projects = [clean(p) for p in (project if isinstance(project, list) else [project]) if p is not None]
+        obs = Observation(
+            observation_id=f"decision:{note}",
+            session_id=note,
+            obs_type=ObservationType.DECISION,
+            tool_name="memory_store",
+            content=f"decision: {clean(text)}",
+            metadata={"projects": projects},  # KVStore.get_observations matches a project against this list
+            project=projects[0] if projects else "",
+        )
+        if "why" not in filled and metadata.get("why"):
+            obs.why = clean(metadata["why"])
+        if not store.store_observation(obs.to_dict(), if_absent=True) or not row():
             raise RuntimeError("the row was not found after the write")
-        return "\nDecision: captured"
+        return "captured"
     except Exception as e:
         logger.warning(f"decision capture failed: {e}")
-        return f"\nDecision capture failed ({type(e).__name__}); repeat this call to retry"
+        return f"failed ({type(e).__name__})"
 
 
 def _recorded_project(result: Dict[str, Any]) -> str:

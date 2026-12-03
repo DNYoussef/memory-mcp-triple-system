@@ -101,15 +101,86 @@ def test_autofilled_why_is_not_the_decisions_why(tool):
 
 def test_capture_failure_is_reported_and_a_repeat_repairs_it(tool):
     real = tool.kv_store.store_observation
-    tool.kv_store.store_observation = lambda obs: False  # how KVStore reports a failed write
+    tool.kv_store.store_observation = lambda obs, **kw: False  # how KVStore reports a failed write
     out, text = _store(tool)
     assert not out["isError"] and text.startswith("Stored memory: ")  # the note is stored either way
     assert "\nDecision capture failed (RuntimeError); repeat this call to retry" in text
     assert _decisions(tool) == []
     tool.kv_store.store_observation = real
     out, text = _store(tool)
-    assert "already stored" in text and text.count("\nDecision: captured") == 1
+    # Keel r4 F9: a repair must not say that nothing changed
+    assert "\nStatus: note already stored and verified\n" in text and "nothing changed" not in text
+    assert text.count("\nDecision: captured (the observation was missing and is written now)") == 1
     assert len(_decisions(tool)) == 1
+    out, text = _store(tool)  # and the repeat after the repair is an ordinary repeat again
+    assert "nothing changed" in text and "Decision" not in text
+
+
+def test_repeat_with_reordered_or_extra_arguments_adds_nothing(tool):
+    """Keel r4 F7: the row's identity is the note, not how the call was written."""
+    text = "we will ship the small version first"
+    handle_memory_store({"text": text, "metadata": dict(META)}, tool)
+    (first,) = _decisions(tool)
+    assert first["observation_id"] == f"decision:{first['session_id']}"
+    handle_memory_store({"metadata": dict(META), "text": text}, tool)
+    handle_memory_store({"text": text, "metadata": dict(META), "detail": "full"}, tool)
+    assert _decisions(tool) == [first]  # one row, and the original row is not replaced
+
+
+def test_every_persisted_field_is_redacted(tool):
+    """Keel r4 F6: the project label, a structured why and the argument keys, not only text and a string why."""
+    import json
+
+    canary = "sk-abcdefghijklmnopqrstuvwx"
+    meta = {**META, "project": "proj <private>pp1</private>", "why": {"password": "hunter2canary", "note": "kept"}}
+    out = handle_memory_store({"text": "plain decision text", "metadata": meta, f"api_key={canary}": 1}, tool)
+    assert not out["isError"] and "\nDecision: captured" in out["content"][0]["text"]
+    (row,) = tool.kv_store.get_observations()
+    blob = json.dumps(row)
+    for leak in ("pp1", "hunter2canary", canary):
+        assert leak not in blob
+    assert "kept" in row["why"] and "[REDACTED]" in row["why"] and "[REDACTED]" in row["project"]
+
+
+def test_store_observation_if_absent_keeps_the_first_row(tmp_path):
+    from src.models.observation_types import Observation
+
+    kv = KVStore(str(tmp_path / "o.db"))
+    first = Observation(observation_id="decision:n1", session_id="n1", content="first").to_dict()
+    second = {**first, "content": "second"}
+    assert kv.store_observation(first, if_absent=True) and kv.store_observation(second, if_absent=True)
+    assert [r["content"] for r in kv.get_observations()] == ["first"]
+    assert kv.store_observation(second)  # the default still replaces, as the hooks' callers expect
+    assert [r["content"] for r in kv.get_observations()] == ["second"]
+    kv.close()
+
+
+def test_project_filter_survives_rows_with_bad_metadata(tmp_path):
+    """The membership test reads metadata as JSON; a row whose metadata is not JSON must not break the query."""
+    from src.models.observation_types import Observation
+
+    kv = KVStore(str(tmp_path / "o.db"))
+    kv.store_observation(Observation(observation_id="bad", session_id="s", project="beta").to_dict())
+    kv.store_observation(
+        Observation(observation_id="good", session_id="s", project="beta", metadata={"projects": ["beta", "gamma"]}).to_dict()
+    )
+    with kv._transaction() as cursor:
+        cursor.execute("UPDATE observations SET metadata = 'not json' WHERE observation_id = 'bad'")
+    # the bad row is not in gamma, so it is never decoded; without the json_valid guard the whole query fails
+    assert [r["observation_id"] for r in kv.get_observations(project="gamma")] == ["good"]
+    kv.close()
+
+
+def test_multi_project_decision_is_found_under_each_project(tool):
+    """Keel r4 F8: one row, found under each of its projects by exact membership; a comma is not a separator."""
+    _store(tool, project=["beta", "gamma"])
+    _store(tool, text="another decision entirely", project="alpha,beta")
+    find = lambda p: tool.kv_store.get_observations(project=p, obs_type="decision")  # noqa: E731
+    (multi,) = find("gamma")
+    assert find("beta") == [multi] and multi["metadata"]["projects"] == ["beta", "gamma"]
+    (literal,) = find("alpha,beta")
+    assert literal != multi and find("alpha") == [] and find("beta,gamma") == []
+    assert len(_decisions(tool)) == 2
 
 
 def test_no_kv_store_is_reported_not_raised(tool):

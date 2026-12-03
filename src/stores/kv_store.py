@@ -448,11 +448,12 @@ class KVStore:
 
     # --- Observation CRUD ---
 
-    def store_observation(self, obs_dict: Dict[str, Any]) -> bool:
+    def store_observation(self, obs_dict: Dict[str, Any], if_absent: bool = False) -> bool:
         """Store a single observation.
 
         Args:
             obs_dict: Observation.to_dict() output
+            if_absent: keep a row that already has this observation_id instead of replacing it
 
         Returns:
             True if stored successfully
@@ -460,8 +461,8 @@ class KVStore:
         try:
             with self._transaction() as cursor:
                 cursor.execute(
-                    """
-                    INSERT OR REPLACE INTO observations
+                    f"""
+                    INSERT OR {"IGNORE" if if_absent else "REPLACE"} INTO observations
                     (observation_id, session_id, obs_type, concept,
                      tool_name, content, metadata, who, project,
                      why, entities, created_at)
@@ -518,8 +519,13 @@ class KVStore:
                     sql += " AND session_id = ?"
                     params.append(session_id)
                 if project:
-                    sql += " AND project = ?"
-                    params.append(project)
+                    # A row filed under several projects lists them in metadata.projects (decision capture) and
+                    # is found under each one. Exact values only: a comma inside a label separates nothing.
+                    sql += (
+                        " AND (project = ? OR CASE WHEN json_valid(metadata) THEN EXISTS("
+                        "SELECT 1 FROM json_each(json_extract(metadata, '$.projects')) WHERE value = ?) ELSE 0 END)"
+                    )
+                    params += [project, project]
                 if obs_type:
                     sql += " AND obs_type = ?"
                     params.append(obs_type)

@@ -82,9 +82,12 @@ Schemas: `src/mcp/tool_registry.py`.
   is ready). This is the default backend (`belief_web.backend: pgmpy_legacy`).
 - **Decision capture**: a `memory_store` with metadata `type: decision` also writes one decision observation,
   with its `why`, that `observation_timeline` lists (`obs_type: decision`). The store handler writes it; the
-  hooks do not. The row's session id is the note's first chunk id, so a repeat of the note adds nothing. The
-  reply says `Decision: captured`, or `Decision capture failed (...)`: the note is stored either way, and
-  repeating the call writes the missing row. Secrets and `<private>` spans are redacted in the row.
+  hooks do not. The row belongs to the note (its id is `decision:` plus the note's first chunk id), so a repeat
+  of the note adds nothing and replaces nothing. The reply says `Decision: captured`, or `Decision capture
+  failed (...)`: the note is stored either way, and repeating the call writes the missing row. The row keeps a
+  redacted preview of the text, the redacted `why` and the redacted project labels, and no caller keys; a
+  decision with several projects is listed under each of them. No error observation is written for a failed
+  store, and `observation_timeline` does not print the `why` yet.
 - **Belief web**: `memory_store` metadata may carry `beliefs` (key, claim, value, source_type, optional
   observed_at, reliability, links) and `because`. They are recorded after the note is stored and verified, in
   tables inside `agent_kv.db` (`belief_web.ingest: false` turns recording off). Each entry is recorded once per
