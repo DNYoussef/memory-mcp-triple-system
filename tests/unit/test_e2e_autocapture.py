@@ -202,8 +202,9 @@ class TestAutoCapturePipeline:
 
 # ---- A4/A6: decision capture from memory_store metadata, why, private tags ----
 # Merge 2026-12-03: the hook-replay tests (T4a, T4b hook, T4c, the T10 hook halves) drove Plan B's direct-write
-# PostToolUse hook. The deployed hook spools a redacted observation and never writes observation rows, so that
-# capture is not carried; ObservationBridge's memory_meta (T4b bridge, the redaction tests) is kept and tested.
+# PostToolUse hook. The deployed hook spools a redacted observation and never writes observation rows, so the
+# store handler writes the decision row instead: those cases now live in test_decision_capture.py.
+# ObservationBridge's memory_meta (T4b bridge, the redaction tests) is kept and tested here.
 
 import json  # noqa: E402
 from types import SimpleNamespace  # noqa: E402

@@ -272,6 +272,7 @@ def handle_memory_store(
         chunk_info = f"Chunks: {', '.join(result.get('chunk_ids', []))}"
         notices = "\nStatus: already stored (verified, nothing changed)" if result.get("status") == "already_stored" else ""
         notices += f"\nAuto-filled: {', '.join(filled)}" if filled else ""
+        notices += _capture_decision(arguments, metadata, filled, result, tool)
         # Belief lines come last, and only when beliefs were given.
         beliefs = result.get("beliefs")
         if beliefs is not None:
@@ -298,6 +299,38 @@ def handle_memory_store(
 
     except Exception as e:
         return _text_result(f"Memory store error: {e}", True)
+
+
+def _capture_decision(arguments, metadata, filled, result, tool) -> str:
+    """A stored note tagged metadata type=decision also becomes one decision observation, with its why, which
+    observation_timeline lists. main's PostToolUse hook wrote that row; the owner is the only writer now, so the
+    store handler writes it. The row's session_id is the note's first chunk id (content-derived), and the bridge
+    skips content it already holds for that id: a repeat of the note adds nothing, and a repeat after a failed
+    capture writes the missing row. Returns the reply line; a failure never fails the store."""
+    if str(metadata.get("type", "")).lower() != "decision":
+        return ""
+    try:
+        from ..hooks.post_tool_handler import strip_private  # the hooks' secret patterns, kept in one place
+        from ..services.observation_bridge import ObservationBridge
+
+        note, store = result["chunk_ids"][0], tool.kv_store
+        why = "" if "why" in filled else strip_private(str(metadata.get("why") or ""))[:200]
+        obs = ObservationBridge(kv_store=store).capture_tool_use(
+            session_id=note,
+            tool_name="memory_store",
+            tool_input=arguments,  # only its keys are recorded
+            tool_result=strip_private(str(arguments.get("text", "")))[:200],
+            project=_recorded_project(result),
+            memory_meta={"type": "decision", "why": why},
+        )
+        if obs is None:  # this note's row is already there
+            return ""
+        if not store.observation_exists(note, obs.content):  # store_observation only returns False on failure
+            raise RuntimeError("the row was not found after the write")
+        return "\nDecision: captured"
+    except Exception as e:
+        logger.warning(f"decision capture failed: {e}")
+        return f"\nDecision capture failed ({type(e).__name__}); repeat this call to retry"
 
 
 def _recorded_project(result: Dict[str, Any]) -> str:

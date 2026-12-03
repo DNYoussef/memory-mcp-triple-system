@@ -80,6 +80,11 @@ Schemas: `src/mcp/tool_registry.py`.
 - **Bayesian** (`bayesian_inference`): a network built from the current stored-memory graph (parents capped,
   cached per graph version, built in the background for fused reads, so the tier contributes nothing until it
   is ready). This is the default backend (`belief_web.backend: pgmpy_legacy`).
+- **Decision capture**: a `memory_store` with metadata `type: decision` also writes one decision observation,
+  with its `why`, that `observation_timeline` lists (`obs_type: decision`). The store handler writes it; the
+  hooks do not. The row's session id is the note's first chunk id, so a repeat of the note adds nothing. The
+  reply says `Decision: captured`, or `Decision capture failed (...)`: the note is stored either way, and
+  repeating the call writes the missing row. Secrets and `<private>` spans are redacted in the row.
 - **Belief web**: `memory_store` metadata may carry `beliefs` (key, claim, value, source_type, optional
   observed_at, reliability, links) and `because`. They are recorded after the note is stored and verified, in
   tables inside `agent_kv.db` (`belief_web.ingest: false` turns recording off). Each entry is recorded once per
