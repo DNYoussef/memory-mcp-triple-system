@@ -243,3 +243,61 @@ def test_insert_that_leaves_no_row_is_a_failure(tool):
     tool.kv_store.add_observation = lambda obs: True
     out, text = _store(tool)
     assert not out["isError"] and "\nDecision capture failed (RuntimeError); repeat this call to retry" in text
+
+
+@pytest.mark.parametrize("item, label", [({"a": 1}, '{"a":1}'), (["beta"], '["beta"]'), ({}, "{}"), ([], "[]")])
+def test_nested_items_are_not_project_labels(tmp_path, item, label):
+    """Keel r6 F10: SQLite shows a nested list or object as JSON text, so only a text item counts as a label.
+    A label that merely looks like JSON is still a label."""
+    from src.models.observation_types import Observation
+
+    kv = KVStore(str(tmp_path / "o.db"))
+    for name, projects in (("good", [label]), ("bad", [item])):
+        row = Observation(observation_id=name, session_id="s", project="other", metadata={"projects": projects})
+        assert kv.add_observation(row.to_dict())
+    assert [r["observation_id"] for r in kv.get_observations(project=label)] == ["good"]
+    kv.close()
+
+
+def test_add_observation_raises_on_any_other_constraint(tmp_path):
+    """Keel r6 F11: False means this id is already there, and nothing else."""
+    from src.models.observation_types import Observation
+
+    kv = KVStore(str(tmp_path / "o.db"))
+    row = Observation(observation_id="n", session_id="s").to_dict()
+    with pytest.raises(sqlite3.IntegrityError):
+        kv.add_observation({**row, "content": None})
+    assert kv.get_observations() == []
+    kv.close()
+
+
+def test_repair_whose_readback_fails_does_not_say_nothing_changed(tool):
+    """Keel r6 F9: the row was written, the check after it failed; the reply must not say nothing changed."""
+    real_add, real_get = tool.kv_store.add_observation, tool.kv_store.get_observations
+
+    def broken(obs):
+        raise sqlite3.OperationalError("disk I/O error")
+
+    tool.kv_store.add_observation = broken
+    _store(tool)
+    tool.kv_store.add_observation = real_add
+    tool.kv_store.get_observations = lambda **kw: []  # how KVStore reports a failed read
+    out, text = _store(tool)
+    tool.kv_store.get_observations = real_get
+    assert len(_decisions(tool)) == 1 and not out["isError"]
+    assert "\nStatus: note already stored and verified\n" in text and "nothing changed" not in text
+    assert "\nDecision capture failed (RuntimeError); repeat this call to retry" in text
+    out, text = _store(tool)  # the retry the reply asks for finds the row and is an ordinary repeat
+    assert "nothing changed" in text and "Decision" not in text
+
+
+def test_repeat_whose_insert_fails_is_scoped_to_the_note(tool):
+    _store(tool)
+
+    def broken(obs):
+        raise sqlite3.OperationalError("disk I/O error")
+
+    tool.kv_store.add_observation = broken
+    out, text = _store(tool)
+    assert "\nStatus: note already stored and verified\n" in text and "nothing changed" not in text
+    assert "\nDecision capture failed (OperationalError); repeat this call to retry" in text

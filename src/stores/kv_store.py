@@ -454,15 +454,17 @@ class KVStore:
         Returns:
             True when the row was inserted, False when one was already there (it is left as it is).
             A storage error is raised, never returned: the caller must tell "already there" from "failed".
+            Only the id conflict is skipped; any other constraint failure raises too.
         """
         with self._transaction() as cursor:
             cursor.execute(
                 """
-                INSERT OR IGNORE INTO observations
+                INSERT INTO observations
                 (observation_id, session_id, obs_type, concept,
                  tool_name, content, metadata, who, project,
                  why, entities, created_at)
                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(observation_id) DO NOTHING
             """,
                 self._observation_row(obs_dict),
             )
@@ -545,13 +547,14 @@ class KVStore:
                     # A row filed under several projects lists them in metadata.projects (decision capture) and
                     # is found under each one. Exact values only: a comma inside a label separates nothing, and
                     # a projects value that is not an array is not membership. The nested CASE fixes the order:
-                    # valid JSON, then an array, then its items.
+                    # valid JSON, then an array, then its items. Only a text item is a label: json_each shows a
+                    # nested list or object as its JSON text, which would equal a label spelled the same way.
                     # ponytail: the membership half scans the rows the other filters leave; give the projects
                     # their own indexed table if observations ever grow large.
                     sql += (
                         " AND (project = ? OR CASE WHEN json_valid(metadata) THEN"
                         " CASE WHEN json_type(metadata, '$.projects') = 'array' THEN EXISTS("
-                        "SELECT 1 FROM json_each(metadata, '$.projects') WHERE value = ?)"
+                        "SELECT 1 FROM json_each(metadata, '$.projects') WHERE type = 'text' AND value = ?)"
                         " ELSE 0 END ELSE 0 END)"
                     )
                     params += [project, project]

@@ -275,7 +275,8 @@ def handle_memory_store(
         repaired = repeat and decision == "captured"  # the note was in, its decision observation was not
         notices = ""
         if repeat:
-            notices = "\nStatus: " + ("note already stored and verified" if repaired else "already stored (verified, nothing changed)")
+            # "nothing changed" only when the capture had nothing to do; a repair or a failed capture is not that
+            notices = "\nStatus: " + ("note already stored and verified" if decision else "already stored (verified, nothing changed)")
         notices += f"\nAuto-filled: {', '.join(filled)}" if filled else ""
         if decision == "captured":
             notices += "\nDecision: captured" + (" (the observation was missing and is written now)" if repaired else "")
