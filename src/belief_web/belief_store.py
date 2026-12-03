@@ -887,19 +887,17 @@ class BeliefStore:
             is not None
         )
 
-    def recorded_for(self, origin: str, chunk_ids: Iterable[str]) -> bool:
-        """True when any assertion of `origin` cites one of these chunks. Chunk ids
-        are content-derived (mc2:), so this is the idempotent store's test that a
-        note's beliefs were already recorded."""
-        return (
-            self._conn()
-            .execute(
-                "SELECT 1 FROM assertions WHERE origin=? AND chunk_id IN "
-                "(SELECT value FROM json_each(?)) LIMIT 1",
+    def recorded(self, origin: str, chunk_ids: Iterable[str]) -> set:
+        """The (belief_key, source_id, polarity) of every assertion of `origin`
+        that cites one of these chunks. Chunk ids are content-derived (mc2:), so
+        this is the idempotent store's record of which of a note's belief entries
+        are already in; an entry that was rejected is not in it."""
+        return set(
+            self._conn().execute(
+                "SELECT belief_key, source_id, polarity FROM assertions WHERE origin=? "
+                "AND chunk_id IN (SELECT value FROM json_each(?))",
                 (origin, json.dumps(list(chunk_ids))),
             )
-            .fetchone()
-            is not None
         )
 
     def mentions(self, name: str) -> List[Tuple[str, int, int]]:

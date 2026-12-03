@@ -277,7 +277,7 @@ def handle_memory_store(
         if beliefs is not None:
             notices += f"\nBeliefs: recorded {beliefs['recorded']}"
             if beliefs.get("already_recorded"):
-                notices += " (already recorded)"
+                notices += f" ({beliefs['already_recorded']} already recorded)"
             if beliefs["errors"]:
                 notices += f"\nBelief errors: {'; '.join(beliefs['errors'])[:500]}"
 

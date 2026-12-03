@@ -1,6 +1,7 @@
 # Memory MCP - Current Contract (2026-12-03)
 
-How the running system works. Where an older document under `docs/` disagrees with this file or with
+How the system works. The server running today is commit `630c5906`; the **Belief web** bullet under Retrieval
+and the `find_holes` tool are in this branch and are not deployed yet. Where an older document under `docs/` disagrees with this file or with
 [OWNER-DEPLOYMENT.md](OWNER-DEPLOYMENT.md), those two files are right. History lives under `docs/project-history/`.
 
 ## What changed in the 2026-12 release
@@ -41,7 +42,8 @@ How the running system works. Where an older document under `docs/` disagrees wi
 
 ## Storage
 
-- `MEMORY_MCP_DATA_DIR` is the root: `chroma/` (vectors), `graph.json`, `kv_store.db`, `events.db`,
+- `MEMORY_MCP_DATA_DIR` is the root: `chroma/` (vectors), `graph.json`, `agent_kv.db` (the KV store; the belief web's tables live in
+  the same file), `events.db`,
   `query_traces.db`, the idempotency receipts and `active-generation.json`.
 - One data root for everything (`resolve_persist_dir` in `src/indexing/vector_indexer.py`): environment
   (`MEMORY_MCP_DATA_DIR/chroma` or `CHROMA_PERSIST_DIR`) > config storage pair > default > `/data/chroma`.
@@ -79,9 +81,10 @@ Schemas: `src/mcp/tool_registry.py`.
   cached per graph version, built in the background for fused reads, so the tier contributes nothing until it
   is ready). This is the default backend (`belief_web.backend: pgmpy_legacy`).
 - **Belief web**: `memory_store` metadata may carry `beliefs` (key, claim, value, source_type, optional
-  observed_at, reliability, links) and `because`. They are recorded after the note is stored, in
-  `agent_kv.db` next to the KV store (`belief_web.ingest: false` turns recording off), once per note: a repeat of the same note records nothing again
-  (`Beliefs: recorded 0 (already recorded)`). A note with several project labels files its beliefs under the
+  observed_at, reliability, links) and `because`. They are recorded after the note is stored and verified, in
+  tables inside `agent_kv.db` (`belief_web.ingest: false` turns recording off). Each entry is recorded once per
+  note: a repeat of the same note skips the entries that are already in (`Beliefs: recorded 0 (1 already
+  recorded)`) and tries a rejected entry again, so it is reported again or recorded once it is valid. A note with several project labels files its beliefs under the
   first. `find_holes` (read-only) lists the weakest beliefs (contradicted, outdated_memory, contradicted_pair,
   stale, unsupported, weak_load_bearing); `lifecycle_status` adds belief counts. With `belief_web.backend:
   belief_web`, `bayesian_inference` answers from the belief web instead, matching the query to claims with the

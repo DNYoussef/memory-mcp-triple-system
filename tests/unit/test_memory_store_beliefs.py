@@ -655,7 +655,56 @@ def test_repeated_store_records_beliefs_once(tmp_path, monkeypatch):
     assert before["assertions"] == 1  # control: the first call did record
     again = stdio(svc, "one note", meta)
     text = again["content"][0]["text"]
-    assert "Status: already stored" in text and "(already recorded)" in text
+    assert "Status: already stored" in text and "(1 already recorded)" in text
     assert again["beliefs_recorded"] == 0 and again["belief_errors"] == []
     assert store_count(svc) == before
     assert math.isclose(svc._belief_store.probability("k.once", T15), 0.95)
+
+
+# ================================================================ Keel merge audit 2026-12-03
+
+
+def test_schema_accepts_what_the_store_accepts():
+    """F1: the owner validates against this schema before dispatch, so it must not refuse what the store takes
+    (a project list, a why that is not text)."""
+    import jsonschema
+
+    from src.mcp.tool_registry import _memory_store_tool
+
+    schema = _memory_store_tool()["inputSchema"]
+    for meta in ({"project": "alpha"}, {"project": ["alpha", "beta"]}, {"why": {"reason": "x"}}, {"why": None}, {"who": None}):
+        jsonschema.validate({"text": "note", "metadata": meta}, schema)
+    for meta in ({"project": 7}, {"project": ["alpha", 7]}):  # control: the schema can refuse
+        with pytest.raises(jsonschema.ValidationError):
+            jsonschema.validate({"text": "note", "metadata": meta}, schema)
+
+
+def test_partial_failure_retry_keeps_rejections_and_skips_done_entries(tmp_path, monkeypatch):
+    """F2: one good entry and one rejected. A retry reports the rejection again and records nothing twice."""
+    freeze(monkeypatch, T15)
+    svc = service(tmp_path)
+    meta = {"beliefs": [belief("k.good"), belief("Bad Key")]}
+    first = svc.ingest("partial note", meta)["beliefs"]
+    assert first["recorded"] == 1 and len(first["errors"]) == 1
+    before = store_count(svc)
+    again = svc.ingest("partial note", meta)["beliefs"]
+    assert again == {"recorded": 0, "errors": first["errors"], "already_recorded": 1}
+    assert store_count(svc) == before
+
+
+def test_retry_records_an_entry_that_became_valid(tmp_path, monkeypatch):
+    """F2: an entry rejected for a missing claim is recorded by a retry once its key exists, at the note's
+    frozen time; the entry already recorded is skipped."""
+    freeze(monkeypatch, T12)
+    svc = service(tmp_path)
+    pending = {"key": "k.pending", "value": True, "source_type": "witnessed"}  # a new key without a claim
+    meta = {"beliefs": [belief("k.good"), pending]}
+    first = svc.ingest("dependent note", meta)
+    assert first["beliefs"]["recorded"] == 1 and "needs a claim" in first["beliefs"]["errors"][0]
+    freeze(monkeypatch, T15)
+    assert svc.ingest("create pending", {"beliefs": [belief("k.pending")]})["beliefs"]["recorded"] == 1
+    again = svc.ingest("dependent note", meta)["beliefs"]
+    assert again == {"recorded": 1, "errors": [], "already_recorded": 1}
+    got = rows(svc, "SELECT chunk_id, recorded_at FROM assertions WHERE belief_key='k.pending'")
+    assert (first["chunk_id"], "2026-10-14T12:00:00.000000Z") in got
+    assert svc.ingest("dependent note", meta)["beliefs"] == {"recorded": 0, "errors": [], "already_recorded": 2}

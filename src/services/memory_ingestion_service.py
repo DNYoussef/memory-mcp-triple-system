@@ -49,6 +49,7 @@ from src.belief_web.belief_store import (
     BeliefStore,
     BeliefValidationError,
     locate_chunks,
+    source_id_for,
 )
 from src.belief_web.solver import EDGE_TYPES, EdgeConflict
 
@@ -796,13 +797,16 @@ class MemoryIngestionService:
         reported. The valid entries share ONE transaction, so any other write
         failure leaves zero belief rows from this call. The memory itself is
         already stored either way. A payload over the limits writes nothing.
+        A repeat or a repair of the note skips each entry that is already in
+        (counted in already_recorded) and tries the rest again, so a rejected
+        entry is reported again, or recorded once it has become valid.
         Errors are sanitized with strip_private, then capped one by one and
         in total.
         """
         from src.hooks.post_tool_handler import strip_private
 
         errors: List[str] = []
-        recorded = 0
+        recorded = already = 0
         entries = metadata.get("beliefs", [])
         because = metadata.get("because", [])
         try:
@@ -817,11 +821,12 @@ class MemoryIngestionService:
             if limit_error:
                 raise BeliefValidationError(limit_error)
             store = self._beliefs()
-            if store.recorded_for("live", chunk_ids):  # a repeat or a repair: this note's beliefs are already in
-                return {"recorded": 0, "errors": [], "already_recorded": True}
-            links = [self._link(entry) for entry in entries]  # outside the lock
+            done = store.recorded("live", chunk_ids)
+            todo = [(i, e) for i, e in enumerate(entries) if not self._entry_done(store, done, e, metadata)]
+            already = len(entries) - len(todo)
+            links = {i: self._link(entry) for i, entry in todo}  # outside the lock
             with store.batch():
-                for i, entry in enumerate(entries):
+                for i, entry in todo:
                     key = entry.get("key") if isinstance(entry, dict) else None
                     label = key if isinstance(key, str) else f"beliefs[{i}]"
                     try:
@@ -847,10 +852,24 @@ class MemoryIngestionService:
             logger.warning(f"Belief write failed: {e}")
             recorded = 0
             errors.append(f"beliefs: not recorded ({e}); no belief rows kept")
-        return {
+        out = {
             "recorded": recorded,
             "errors": cap_errors([strip_private(e)[:ERROR_CAP] for e in errors]),
         }
+        if already:
+            out["already_recorded"] = already
+        return out
+
+    @staticmethod
+    def _entry_done(store, done, entry, metadata) -> bool:
+        """True when this note already holds the entry's assertion (same key, source and polarity)."""
+        if not isinstance(entry, dict):
+            return False
+        key, value, ref = entry.get("key"), entry.get("value"), entry.get("source_ref")
+        if not isinstance(key, str) or not isinstance(value, bool) or not isinstance(ref, (str, type(None))):
+            return False
+        polarity = 1 if value else -1
+        return (store.resolve(key), source_id_for(ref, metadata.get("who"), polarity), polarity) in done
 
     @staticmethod
     def _write_belief(

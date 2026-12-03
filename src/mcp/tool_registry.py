@@ -139,22 +139,16 @@ def _memory_store_tool() -> Dict[str, Any]:
                     "type": "object",
                     "description": "Optional metadata. Missing who/when/project/why are auto-filled and reported.",
                     "properties": {
-                        "who": {
-                            "type": "string",
-                            "description": "Agent or person storing this",
-                        },
+                        "who": _nullable("string", "Agent or person storing this"),
                         "when": {
                             "type": "string",
                             "description": "ISO timestamp the fact refers to",
                         },
                         "project": {
-                            "type": "string",
-                            "description": "Project this memory belongs to",
+                            "anyOf": [{"type": "string"}, {"type": "array", "items": {"type": "string"}}],
+                            "description": "Project this memory belongs to, or a list of projects",
                         },
-                        "why": {
-                            "type": "string",
-                            "description": "Why this is stored (the reason or decision rationale)",
-                        },
+                        "why": {"description": "Why this is stored (the reason or decision rationale)"},
                         "beliefs": {
                             "type": "array",
                             "description": (
