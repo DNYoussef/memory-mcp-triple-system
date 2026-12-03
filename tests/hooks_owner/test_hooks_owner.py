@@ -488,6 +488,56 @@ class TestSameTick(Base):
         self.assertEqual(self.pending(), 6)
 
 
+class TestSubmitHold(Base):
+    """While STATE/submit.hold exists the submitter sends nothing and forms nothing (first-write approval at cutover);
+    the hooks keep spooling. Removing the file lets the next run submit each batch once (Keel round 2 #7)."""
+
+    def tree(self, top):
+        return tree_digest(self.state / top) if (self.state / top).exists() else []
+
+    def test_hold_sends_nothing_and_keeps_everything(self):
+        for i in range(3):
+            self.post("s-h1", "Bash", {"command": f"h1 {i}"})
+        self.owner.mode = "busy"
+        self.submit()  # one batch formed and frozen in the outbox, refused (kept)
+        self.owner.mode = "ok"
+        for i in range(3):
+            self.post("s-h2", "Bash", {"command": f"h2 {i}"})  # spooling goes on under the hold
+        (self.state / "submit.hold").write_text("first-write approval pending\n")
+        outbox, spool, calls = self.tree("outbox"), self.tree("spool"), len(self.owner.calls)
+        r = self.submit()
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual((r.stdout, r.stderr), ("", ""), "a held submitter exits quietly")
+        self.assertEqual(len(self.owner.calls), calls, "the submitter called the owner while held")
+        self.assertEqual(self.tree("outbox"), outbox, "an outbox batch changed while held")
+        self.assertEqual(self.tree("spool"), spool, "a batch was formed from the spool while held")
+        self.assertEqual(self.held(), [])
+
+    def test_hold_removed_next_run_submits_each_batch_once(self):
+        for i in range(3):
+            self.post("s-h3", "Bash", {"command": f"h3 {i}"})
+        (self.state / "submit.hold").write_text("x")
+        self.submit()
+        self.submit()
+        self.assertEqual(self.owner.named("memory_store"), [])
+        (self.state / "submit.hold").unlink()
+        self.submit()
+        self.submit()
+        self.assertEqual(len(self.owner.named("memory_store")), 1)
+        self.assertEqual((self.pending(), self.held()), (0, []))
+
+    def test_stop_under_hold_starts_a_submitter_that_sends_nothing(self):
+        for i in range(3):
+            self.post("s-h4", "Read", {"file_path": f"f{i}"})
+        (self.state / "submit.hold").write_text("x")
+        r = self.run_hook("stop_handler.py", {"session_id": "s-h4"})
+        self.assertEqual(r.returncode, 0, r.stderr)
+        time.sleep(3)  # the detached submitter has started and exited by now
+        self.wait_for(lambda: not lock_held(self.state))
+        self.assertEqual(self.owner.calls, [])
+        self.assertEqual(self.pending(), 3)
+
+
 class TestStop(Base):
     def test_save_check_without_waiver(self):
         s = "s-nw"

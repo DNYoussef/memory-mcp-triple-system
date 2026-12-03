@@ -11,6 +11,7 @@ save receipts, the observation spool, batches waiting to be stored) lives under 
   STATE/held/<batch>/                a batch whose store outcome is unknown: kept, never resent automatically
   STATE/submit.log, STATE/held.log   one line per batch outcome
   STATE/submit.lock                  byte-locked by the running submitter; the file stays, its age means nothing
+  STATE/submit.hold                  while it exists the submitter sends nothing (cutover first-write approval)
 
 Environment (defaults are the production values of runbook B6):
   MEMORY_OWNER_URL     http://127.0.0.1:47821/mcp
