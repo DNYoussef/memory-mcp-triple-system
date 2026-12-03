@@ -64,7 +64,7 @@ def _emit_context(context: str, payload: dict | None = None) -> None:
     UnicodeEncodeError. Writes raw UTF-8 bytes via the binary buffer (bypassing
     the text encoding); never raises.
     """
-    if payload is not None and "turn_id" in payload:
+    if payload is not None and oc.is_codex(payload):
         output = {
             "hookSpecificOutput": {
                 "hookEventName": "SessionStart",

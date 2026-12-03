@@ -28,7 +28,7 @@ def _deny(reason: str) -> None:
 
 
 def _retrieval_remedy(payload: dict) -> str:
-    if "turn_id" in payload:
+    if oc.is_codex(payload):
         return (
             "Call mcp__memory_mcp__unified_search"
             '(query="<this task, in your own words>"), then retry.'

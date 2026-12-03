@@ -538,6 +538,69 @@ class TestSubmitHold(Base):
         self.assertEqual(self.pending(), 3)
 
 
+# Real payload shapes, captured from claude 2.1.334 -p and codex-cli 0.153 exec on 2026-12-02 (probe-202118);
+# only ids, paths and message text are replaced. Codex SessionStart carries no turn_id, but Codex sends model on
+# every event; Claude sends neither.
+CLAUDE_SESSION_START = {"session_id": "S", "transcript_path": "C:/t.jsonl", "cwd": "C:/p",
+                        "hook_event_name": "SessionStart", "source": "startup"}
+CLAUDE_STOP = {"session_id": "S", "transcript_path": "C:/t.jsonl", "cwd": "C:/p", "prompt_id": "P",
+               "permission_mode": "default", "effort": {"level": "medium"}, "hook_event_name": "Stop",
+               "stop_hook_active": False, "last_assistant_message": "m", "background_tasks": [], "session_crons": []}
+CODEX_SESSION_START = {"session_id": "S", "transcript_path": None, "cwd": "C:/p", "hook_event_name": "SessionStart",
+                       "model": "gpt-6-luna", "permission_mode": "bypassPermissions", "source": "startup"}
+CODEX_STOP = {"session_id": "S", "turn_id": "T", "transcript_path": None, "cwd": "C:/p", "hook_event_name": "Stop",
+              "model": "gpt-6-luna", "permission_mode": "bypassPermissions", "stop_hook_active": False,
+              "last_assistant_message": "m"}
+
+
+class TestCodexProtocol(Base):
+    """Codex round 3: a Stop block is a JSON decision (exit 2 ends a Codex turn unseen), and SessionStart is
+    recognised as Codex (keel token, JSON form) though it has no turn_id. Claude stays exactly as it was."""
+
+    def payload(self, base, sid):
+        return dict(base, session_id=sid, cwd=str(self.tmp / "proj"))
+
+    def test_codex_stop_blocks_with_a_json_decision(self):
+        s = "s-cxstop"
+        self.post(s, "apply_patch", {"patch": "x"}, turn_id="t")
+        r = self.run_hook("stop_handler.py", self.payload(CODEX_STOP, s))
+        self.assertEqual(r.returncode, 0, "Codex ends the turn on exit 2 and never shows stderr")
+        out = json.loads(r.stdout)
+        self.assertEqual(out["decision"], "block")
+        self.assertIn("mcp__memory_mcp__kv_set", out["reason"])
+        self.assertIn(f"skip:{s}", out["reason"])
+        self.assertNotIn("ToolSearch", out["reason"])
+        self.assertTrue((self.state / "sessions" / s / "stop_nudge").exists())
+        self.assertEqual({c[0] for c in self.owner.calls}, {"keel"})
+        r2 = self.run_hook("stop_handler.py", dict(self.payload(CODEX_STOP, s), stop_hook_active=True))
+        self.assertEqual((r2.returncode, json.loads(r2.stdout)), (0, {}), "the continued turn may stop")
+
+    def test_claude_stop_block_unchanged(self):  # control: Claude keeps stderr + exit 2, byte for byte
+        s = "s-clstop"
+        self.post(s, "Edit", {"file_path": "a.py"})
+        r = self.run_hook("stop_handler.py", self.payload(CLAUDE_STOP, s))
+        self.assertEqual((r.returncode, r.stdout), (2, ""))
+        self.assertEqual(r.stderr, (
+            "Memory gate: this session has an edit newer than your last saved memory. Load a remedy with ToolSearch, "
+            'then call mcp__memory-mcp__memory_store(text="<distilled lesson or decision>") or '
+            f'mcp__memory-mcp__kv_set(key="skip:{s}", value="<reason>", ttl=86400) before stopping.\n'))
+        self.assertEqual({c[0] for c in self.owner.calls}, {"countersign"})
+
+    def test_codex_session_start_reads_as_keel_in_json_form(self):
+        r = self.run_hook("session_start_handler.py", self.payload(CODEX_SESSION_START, "s-cxss"))
+        self.assertEqual(r.returncode, 0, r.stderr)
+        ctx = json.loads(r.stdout)["hookSpecificOutput"]["additionalContext"]
+        self.assertTrue(ctx.rstrip().endswith("## Memory Store: ARMED"))
+        self.assertEqual({c[0] for c in self.owner.calls}, {"keel"})
+
+    def test_claude_session_start_stays_countersign_plain_text(self):  # misdetection control
+        r = self.run_hook("session_start_handler.py", self.payload(CLAUDE_SESSION_START, "s-clss"))
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertTrue(r.stdout.startswith("# Memory Context ["), r.stdout[:80])
+        self.assertTrue(r.stdout.rstrip().endswith("## Memory Store: ARMED"))
+        self.assertEqual({c[0] for c in self.owner.calls}, {"countersign"})
+
+
 class TestStop(Base):
     def test_save_check_without_waiver(self):
         s = "s-nw"
