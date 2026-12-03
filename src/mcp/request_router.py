@@ -314,8 +314,10 @@ def _capture_decision(text, metadata, filled, result, tool) -> str:
     observation_timeline lists. main's PostToolUse hook wrote that row; the owner is the only writer now, so the
     store handler writes it. The row belongs to the note: its id is fixed by the note's first chunk id
     (content-derived) and it is inserted only if absent, so a repeat of the note, however the call is written,
-    adds nothing and replaces nothing, and a repeat after a failed capture writes the missing row. Only fields
-    built here are kept, each one redacted; no caller key is stored. A failure never fails the store.
+    adds nothing and replaces nothing, and a repeat after a failed capture writes the missing row. The insert
+    itself says whether a row was written. Only fields built here are kept, each one redacted; no caller key is
+    stored. Previews are cut to 200 characters; a project label is never cut, because it is matched exactly.
+    A failure never fails the store.
     Returns "" (not a decision, or the row is there), "captured", or "failed (<error type>)"."""
     if str(metadata.get("type", "")).lower() != "decision":
         return ""
@@ -324,14 +326,9 @@ def _capture_decision(text, metadata, filled, result, tool) -> str:
         from ..models.observation_types import Observation, ObservationType
 
         def clean(value) -> str:
-            return (strip_private(value) if isinstance(value, str) else str(_redact_structured(value)))[:200]
-
-        def row():
-            return store.get_observations(session_id=note, obs_type="decision", limit=1)
+            return strip_private(value) if isinstance(value, str) else str(_redact_structured(value))
 
         note, store = result["chunk_ids"][0], tool.kv_store
-        if row():
-            return ""
         project = (result.get("metadata") or {}).get("project")
         projects = [clean(p) for p in (project if isinstance(project, list) else [project]) if p is not None]
         obs = Observation(
@@ -339,13 +336,15 @@ def _capture_decision(text, metadata, filled, result, tool) -> str:
             session_id=note,
             obs_type=ObservationType.DECISION,
             tool_name="memory_store",
-            content=f"decision: {clean(text)}",
+            content=f"decision: {clean(text)[:200]}",
             metadata={"projects": projects},  # KVStore.get_observations matches a project against this list
             project=projects[0] if projects else "",
         )
         if "why" not in filled and metadata.get("why"):
-            obs.why = clean(metadata["why"])
-        if not store.store_observation(obs.to_dict(), if_absent=True) or not row():
+            obs.why = clean(metadata["why"])[:200]
+        if not store.add_observation(obs.to_dict()):  # this note's row is already there, and stays as it is
+            return ""
+        if not store.get_observations(session_id=note, obs_type="decision", limit=1):
             raise RuntimeError("the row was not found after the write")
         return "captured"
     except Exception as e:

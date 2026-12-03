@@ -5,6 +5,7 @@ metadata type=decision. The owner is the only writer now, so handle_memory_store
 retired hook-replay cases (T4a, T4b, T4c, the T10 halves) against the real handler and a real store.
 """
 
+import sqlite3
 from types import SimpleNamespace
 
 import pytest
@@ -100,13 +101,16 @@ def test_autofilled_why_is_not_the_decisions_why(tool):
 
 
 def test_capture_failure_is_reported_and_a_repeat_repairs_it(tool):
-    real = tool.kv_store.store_observation
-    tool.kv_store.store_observation = lambda obs, **kw: False  # how KVStore reports a failed write
+    real = tool.kv_store.add_observation
+    def broken(obs):
+        raise sqlite3.OperationalError("disk I/O error")
+
+    tool.kv_store.add_observation = broken
     out, text = _store(tool)
     assert not out["isError"] and text.startswith("Stored memory: ")  # the note is stored either way
-    assert "\nDecision capture failed (RuntimeError); repeat this call to retry" in text
+    assert "\nDecision capture failed (OperationalError); repeat this call to retry" in text
     assert _decisions(tool) == []
-    tool.kv_store.store_observation = real
+    tool.kv_store.add_observation = real
     out, text = _store(tool)
     # Keel r4 F9: a repair must not say that nothing changed
     assert "\nStatus: note already stored and verified\n" in text and "nothing changed" not in text
@@ -142,16 +146,55 @@ def test_every_persisted_field_is_redacted(tool):
     assert "kept" in row["why"] and "[REDACTED]" in row["why"] and "[REDACTED]" in row["project"]
 
 
-def test_store_observation_if_absent_keeps_the_first_row(tmp_path):
+def test_add_observation_inserts_once_and_says_which(tmp_path):
     from src.models.observation_types import Observation
 
     kv = KVStore(str(tmp_path / "o.db"))
     first = Observation(observation_id="decision:n1", session_id="n1", content="first").to_dict()
     second = {**first, "content": "second"}
-    assert kv.store_observation(first, if_absent=True) and kv.store_observation(second, if_absent=True)
+    assert kv.add_observation(first) is True and kv.add_observation(second) is False
     assert [r["content"] for r in kv.get_observations()] == ["first"]
-    assert kv.store_observation(second)  # the default still replaces, as the hooks' callers expect
+    assert kv.store_observation(second)  # store_observation still replaces, as its other caller expects
     assert [r["content"] for r in kv.get_observations()] == ["second"]
+    kv.close()
+
+
+def test_repeat_never_claims_a_write_it_did_not_make(tool):
+    """Keel r5 F9: the insert itself says whether a row was written; a failing read cannot turn a repeat into a
+    claimed repair."""
+    _store(tool)
+    (first,) = _decisions(tool)
+    real = tool.kv_store.get_observations
+    tool.kv_store.get_observations = lambda **kw: []  # how KVStore reports a failed read
+    out, text = _store(tool)
+    tool.kv_store.get_observations = real
+    assert "nothing changed" in text and "Decision" not in text
+    assert _decisions(tool) == [first]
+
+
+def test_long_project_labels_keep_their_whole_text(tool):
+    """Keel r5 F8: the 200-character cut is for previews, never for a label that is matched exactly."""
+    a, b = "p" * 250 + "-one", "p" * 250 + "-two"
+    _store(tool, project=a)
+    _store(tool, text="another decision entirely", project=[b, "short"])
+    find = lambda p: tool.kv_store.get_observations(project=p, obs_type="decision")  # noqa: E731
+    (one,), (two,) = find(a), find(b)
+    assert one != two and find("short") == [two] and find("p" * 200) == []
+
+
+def test_projects_that_are_not_a_list_match_nothing_and_break_nothing(tmp_path):
+    """Keel r5 F10: metadata.projects is read as membership only when it is an array."""
+    from src.models.observation_types import Observation
+
+    kv = KVStore(str(tmp_path / "o.db"))
+    odd = {"scalar": "beta", "encoded": '["beta"]', "object": {"beta": 1}, "number": 7}
+    for name, value in odd.items():
+        row = Observation(observation_id=name, session_id="s", project="x", metadata={"projects": value})
+        kv.store_observation(row.to_dict())
+    good = Observation(observation_id="good", session_id="s", project="x", metadata={"projects": ["beta", 7]})
+    kv.store_observation(good.to_dict())
+    assert [r["observation_id"] for r in kv.get_observations(project="beta")] == ["good"]
+    assert len(kv.get_observations(project="x")) == 5 and kv.get_observations(project="7") == []
     kv.close()
 
 
@@ -194,3 +237,9 @@ def test_decision_line_comes_before_the_belief_lines(tool):
     out, text = _store(tool, beliefs=[belief])
     assert text.index("\nDecision: captured") < text.index("\nBeliefs: recorded 1")
     assert out["beliefs_recorded"] == 1
+
+
+def test_insert_that_leaves_no_row_is_a_failure(tool):
+    tool.kv_store.add_observation = lambda obs: True
+    out, text = _store(tool)
+    assert not out["isError"] and "\nDecision capture failed (RuntimeError); repeat this call to retry" in text

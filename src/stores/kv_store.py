@@ -448,12 +448,48 @@ class KVStore:
 
     # --- Observation CRUD ---
 
-    def store_observation(self, obs_dict: Dict[str, Any], if_absent: bool = False) -> bool:
+    def add_observation(self, obs_dict: Dict[str, Any]) -> bool:
+        """Insert an observation unless a row with its observation_id exists.
+
+        Returns:
+            True when the row was inserted, False when one was already there (it is left as it is).
+            A storage error is raised, never returned: the caller must tell "already there" from "failed".
+        """
+        with self._transaction() as cursor:
+            cursor.execute(
+                """
+                INSERT OR IGNORE INTO observations
+                (observation_id, session_id, obs_type, concept,
+                 tool_name, content, metadata, who, project,
+                 why, entities, created_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+                self._observation_row(obs_dict),
+            )
+            return cursor.rowcount == 1
+
+    @staticmethod
+    def _observation_row(obs_dict: Dict[str, Any]) -> tuple:
+        return (
+            obs_dict["observation_id"],
+            obs_dict["session_id"],
+            obs_dict["obs_type"],
+            obs_dict["concept"],
+            obs_dict["tool_name"],
+            obs_dict["content"],
+            json.dumps(obs_dict.get("metadata", {})),
+            obs_dict.get("who", "auto-capture:1.0.0"),
+            obs_dict.get("project", ""),
+            obs_dict.get("why", "observation"),
+            json.dumps(obs_dict.get("entities", [])),
+            obs_dict.get("created_at", datetime.now().isoformat()),
+        )
+
+    def store_observation(self, obs_dict: Dict[str, Any]) -> bool:
         """Store a single observation.
 
         Args:
             obs_dict: Observation.to_dict() output
-            if_absent: keep a row that already has this observation_id instead of replacing it
 
         Returns:
             True if stored successfully
@@ -461,27 +497,14 @@ class KVStore:
         try:
             with self._transaction() as cursor:
                 cursor.execute(
-                    f"""
-                    INSERT OR {"IGNORE" if if_absent else "REPLACE"} INTO observations
+                    """
+                    INSERT OR REPLACE INTO observations
                     (observation_id, session_id, obs_type, concept,
                      tool_name, content, metadata, who, project,
                      why, entities, created_at)
                     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
-                    (
-                        obs_dict["observation_id"],
-                        obs_dict["session_id"],
-                        obs_dict["obs_type"],
-                        obs_dict["concept"],
-                        obs_dict["tool_name"],
-                        obs_dict["content"],
-                        json.dumps(obs_dict.get("metadata", {})),
-                        obs_dict.get("who", "auto-capture:1.0.0"),
-                        obs_dict.get("project", ""),
-                        obs_dict.get("why", "observation"),
-                        json.dumps(obs_dict.get("entities", [])),
-                        obs_dict.get("created_at", datetime.now().isoformat()),
-                    ),
+                    self._observation_row(obs_dict),
                 )
             return True
         except sqlite3.Error as e:
@@ -520,10 +543,16 @@ class KVStore:
                     params.append(session_id)
                 if project:
                     # A row filed under several projects lists them in metadata.projects (decision capture) and
-                    # is found under each one. Exact values only: a comma inside a label separates nothing.
+                    # is found under each one. Exact values only: a comma inside a label separates nothing, and
+                    # a projects value that is not an array is not membership. The nested CASE fixes the order:
+                    # valid JSON, then an array, then its items.
+                    # ponytail: the membership half scans the rows the other filters leave; give the projects
+                    # their own indexed table if observations ever grow large.
                     sql += (
-                        " AND (project = ? OR CASE WHEN json_valid(metadata) THEN EXISTS("
-                        "SELECT 1 FROM json_each(json_extract(metadata, '$.projects')) WHERE value = ?) ELSE 0 END)"
+                        " AND (project = ? OR CASE WHEN json_valid(metadata) THEN"
+                        " CASE WHEN json_type(metadata, '$.projects') = 'array' THEN EXISTS("
+                        "SELECT 1 FROM json_each(metadata, '$.projects') WHERE value = ?)"
+                        " ELSE 0 END ELSE 0 END)"
                     )
                     params += [project, project]
                 if obs_type:
