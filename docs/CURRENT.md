@@ -1,72 +1,102 @@
-# Memory MCP - Current Contract (2026-09-03)
+# Memory MCP - Current Contract (2026-12-03)
 
-The single source of truth for how the running system actually works. Verified by
-`scripts/acceptance_all_parts.py` (hermetic, canary-asserted) on both Claude (in-process
-stdio dispatch) and Codex (`codex exec`): **12 capabilities PASS / 0 FAIL** on both.
+How the running system works. Where an older document under `docs/` disagrees with this file or with
+[OWNER-DEPLOYMENT.md](OWNER-DEPLOYMENT.md), those two files are right. History lives under `docs/project-history/`.
 
-Older `README` / `docs/api/*` / planning specs describe earlier or aspirational states;
-prefer this file. History lives under `docs/project-history/`.
+## What changed in the 2026-12 release
+
+- **Single owner.** One process (`deploy/owner/owner.py`) opens the data directory, serves MCP over HTTP on
+  `127.0.0.1:47821` with a bearer token per agent, runs one tool call at a time and supervises one worker.
+  Claude Code and Codex no longer launch their own stdio servers against the data directory.
+- **One embedder.** `google/embeddinggemma-2` (pinned revision, float32, CUDA, offline) replaced the earlier
+  model in every path: store, search, chunker, HTTP and Obsidian sync. The live store was re-embedded into a new
+  collection generation with ids unchanged.
+- **Idempotent `memory_store`.** Repeats are safe; partial writes are repaired from a frozen plan.
+- **Task linking by metadata.** Exact `project`, `bead`, `who` and `when` filters, and task recall in
+  `hipporag_retrieve`; no task nodes in the graph.
+- **Hooks through the owner.** The memory hooks call the owner over HTTP and never open the data directory.
 
 ## Entry points
-- **stdio** (canonical MCP transport): `src/mcp/stdio_server.py` -> `protocol_handler` -> `request_router.handle_call_tool`.
-- **HTTP**: `uvicorn src.mcp.http_server:app` (FastAPI). Tool routes require an API key by default.
-- In-process (tests/harness): `NexusSearchTool(load_config())` + `handle_call_tool(name, args, tool)`.
 
-## Storage (env)
-- `MEMORY_MCP_DATA_DIR` (default `/data`) - root for graph.json, kv_store.db, events.db, query_traces.db.
-- `CHROMA_PERSIST_DIR` - vector store override.
-- **Path resolution (one resolver, `resolve_persist_dir`)**: every caller - the
-  stdio and HTTP servers resolve
-  the ChromaDB dir with a single precedence:
-  `explicit arg > CHROMA_PERSIST_DIR > MEMORY_MCP_DATA_DIR/chroma > /data/chroma`.
-  So setting `MEMORY_MCP_DATA_DIR` alone is enough; the `/data/chroma` default is
-  kept for the Railway volume when nothing is set. (Was item A1 - now fixed.)
-- Embeddings: `all-MiniLM-L6-v2` (local, 384-dim) by default. The model loads
-  lazily on first use, NOT at server boot (the stdio handshake stays fast).
-- `MEMORY_MCP_SYNC_BAYESIAN=1` forces the Bayesian network to build synchronously
-  instead of in the background (tests / deterministic startup).
-- `OBSIDIAN_VAULT_PATH` - absolute path to an Obsidian vault. When set (or
-  `storage.obsidian_vault` in config), `obsidian_sync` ingests the vault's `.md`
-  notes (chunked + embedded + entity-extracted) into the same tiers as
-  `memory_store`. Unset by default; the tool returns "not configured" until it
-  is set. It is read from the env, so it lives in the MCP client config (e.g.
-  the server's `env` block), not in this repo.
+- **Owner (production):** `python deploy/owner/owner.py <owner-config.json>` -> MCP Streamable HTTP at
+  `http://127.0.0.1:47821/mcp` (header `Authorization: Bearer <token>`) and `GET /health`.
+- **Worker:** `python -m src.mcp.stdio_server` (`src/mcp/stdio_server.py` -> `protocol_handler` ->
+  `request_router.handle_call_tool`). The owner starts it. Run it by hand only for development, and never next
+  to an owner on the same data directory.
+- **HTTP API (older):** `uvicorn src.mcp.http_server:app` (FastAPI, API key). Not used by the deployed clients.
+
+## Embeddings
+
+- `src/indexing/embedding_pipeline.py`: `google/embeddinggemma-2` at revision
+  `f9972ac22e696a105c482202646979e33e4b5a1e` (the full id is required), float32, CUDA only
+  (no CPU fallback), `EMBEDDING_MODE=local`, Hugging Face cache offline. Any other model id, revision or device
+  is refused with a named error.
+- Width 768, read from the model and recorded on each collection. The vector store refuses a vector it did not
+  produce, one made with another prompt, one of another width, or a write onto a collection recorded for
+  another model.
+- Queries use the model's QUERY prompt; stored and compared text uses the DOCUMENT prompt. Batch size 1, so a
+  text always gets the identical vector.
+- Collections are per model generation. `<data dir>/active-generation.json` names the active one (production:
+  `memory_chunks_g2`); the logical name `memory_chunks` binds to it.
+
+## Storage
+
+- `MEMORY_MCP_DATA_DIR` is the root: `chroma/` (vectors), `graph.json`, `kv_store.db`, `events.db`,
+  `query_traces.db`, the idempotency receipts and `active-generation.json`.
+- One data root for everything (`resolve_persist_dir` in `src/indexing/vector_indexer.py`): environment
+  (`MEMORY_MCP_DATA_DIR/chroma` or `CHROMA_PERSIST_DIR`) > config storage pair > default > `/data/chroma`.
+  Inconsistent inputs are refused with a `ValueError`, and an explicit persist directory must be the folder the
+  environment names, so vectors, graph, KV, events and receipts can never land under two roots.
+- The data directory must exist before the owner starts; the owner does not create it.
+- The owner holds `<data dir>/.memory-owner.lock` (byte-locked for its whole life). A second owner exits with
+  code 3. Backups must skip this file.
+- `OBSIDIAN_VAULT_PATH` enables `obsidian_sync`; unset, the tool says it is not configured.
 
 ## Tools (18)
-vector_search, unified_search, memory_store, graph_query, bayesian_inference,
-entity_extraction, hipporag_retrieve, detect_mode, lifecycle_status, obsidian_sync,
-beads_ready_tasks, beads_task_detail, beads_query_tasks, observation_timeline,
-**kv_get, kv_set, kv_delete** (B4), **context_retrieve** (P5).
 
-## How each part works (and how to exercise it)
-- **Store** (`memory_store`): tags WHO/WHEN/PROJECT/WHY, stamps numeric `last_accessed_ts` + `stage`, chunks, embeds -> ChromaDB, extracts entities -> NetworkX graph, logs an event.
-- **Vector** (`vector_search`): query embedded, cosine over the HNSW index; score = 1 - distance.
-- **HippoRAG graph** (`hipporag_retrieve` / `graph_query`): entity extraction -> graph nodes -> multi-hop retrieval of connected chunks.
-- **Bayesian** (`bayesian_inference`): builds a Bayesian network from the CURRENT stored-memory graph (CPDs estimated from real co-occurrence), resolves the query entity to the graph's node naming - including multi-word entities that NER stored under a single token (e.g. "Wilhelmina Ashgrove" -> `wilhelmina`) - and returns a probability distribution. Honest message when the entity has no node/edges yet. Real inference over real data, not synthetic. Three properties matter for performance/safety: (1) node **in-degree is capped** (`MAX_PARENTS`, default 4) so a hub entity cannot produce a 2^parents CPD table that tries to allocate hundreds of GiB; (2) the network is **cached** by graph version on one reused builder, so a repeated query on an unchanged graph is a cache hit; (3) for fused reads the network builds in a **background thread** off the hot path - the Bayesian tier simply contributes nothing until it is ready (the same graceful state it reaches on a query timeout), so vector/HippoRAG are never blocked.
-- **Unified fusion** (`unified_search`): RECALL all tiers -> COMBINE (vector 0.4 / graph 0.4 / bayesian 0.2) -> FILTER(0.3) -> DEDUPE(0.95) -> RANK -> drop Bayesian pseudo-docs -> RERANK -> COMPRESS. Degrades cleanly if a tier returns nothing.
-- **Mode** (`detect_mode`): execution / planning / brainstorming via regex; sets result count + token budget.
-- **Creative / broader-recall**: `unified_search mode=brainstorming` returns a wider set (>= execution).
-- **Lifecycle** (`lifecycle_status` + aging): stages active->demoted->archived->rehydratable. Demotion filters `last_accessed_ts < cutoff`; ingestion writes that numeric ts. HTTP runs the background scheduler, while ingestion under either transport claims and runs cleanup at most once per 24 hours through the shared KV store.
-- **KV** (`kv_get/set/kv_delete`): direct key-value store (preferences, archival keys), TTL on set.
-- **Context injection** (`context_retrieve`): surfaces relevant stored memory for the client to inject into a prompt.
-- **Tracing**: every routed stdio tool call records a `QueryTrace` to `query_traces.db`; HTTP route tracing is not yet implemented.
+vector_search, unified_search, memory_store, graph_query, bayesian_inference, entity_extraction,
+hipporag_retrieve, detect_mode, lifecycle_status, obsidian_sync, beads_ready_tasks, beads_task_detail,
+beads_query_tasks, observation_timeline, kv_get, kv_set, kv_delete, context_retrieve.
+Schemas: `src/mcp/tool_registry.py`.
 
-## Robustness notes
-- **UTF-8 I/O**: `src/mcp/_utf8_io` reconfigures stdout/stderr to UTF-8 before any
-  heavy import, so a non-cp1252 glyph printed at import time can't crash the
-  process on a Windows pipe (the MCP stdio transport).
-- **Fast boot**: the embedder (and reranker, graph, spaCy, nexus processor) load
-  lazily; constructing the server no longer blocks on the ~8s model load.
+## How each part works
+
+- **Store** (`memory_store`): a note's identity is its exact text, project set, author, caller date and task id.
+  The first write freezes a plan (chunks, row metadata, graph effects) and the chunk vectors, then writes vector
+  rows, graph and one logical event in plan order and completes a receipt. An identical repeat re-verifies and
+  changes nothing (`already_stored`); the same identity with other metadata is `conflict`; an authority that
+  cannot be verified is `uncertain` with nothing written. Ids: `mi2:` (note), `mc2:` (chunk), content-derived,
+  never reused. Every note carries who, when, project and why. Code: `src/services/memory_ingestion_service.py`,
+  `src/stores/idem_v2.py`.
+- **Vector** (`vector_search`): HNSW over the active generation. A migrated generation uses inner product
+  (`ip`) for unit-length vectors, which the pinned model produces and every write enforces; for unit vectors
+  this ranks exactly as cosine. (Chroma's cosine space renormalizes on write and so does not read back the exact
+  bytes.) Any other normalization declaration (`none`, undeclared) gets `l2`. Score = 1 - distance / 2, clamped to [0, 1].
+- **Graph** (`hipporag_retrieve`, `graph_query`): entities -> graph nodes -> multi-hop retrieval of connected
+  chunks. With `bead`, `hipporag_retrieve` switches to task recall: the memories tagged with that task plus the
+  memories that mention the same entities.
+- **Bayesian** (`bayesian_inference`): a network built from the current stored-memory graph (parents capped,
+  cached per graph version, built in the background for fused reads, so the tier contributes nothing until it
+  is ready).
+- **Unified fusion** (`unified_search`): recall all tiers -> combine (vector 0.4 / graph 0.4 / bayesian 0.2) ->
+  filter -> dedupe -> rank -> rerank -> compress. Exact filters (`project`, `bead`, `who`, `when`) are applied
+  before ranking. Degrades cleanly when a tier returns nothing.
+- **Mode** (`detect_mode`): execution / planning / brainstorming; sets result count and token budget.
+- **Lifecycle** (`lifecycle_status`): active -> demoted -> archived -> rehydratable on elapsed time
+  (`last_accessed_ts`).
+- **KV** (`kv_get`, `kv_set`, `kv_delete`): key-value store with optional TTL.
+- **Context injection** (`context_retrieve`): relevant memory for a client to inject into a prompt.
+- **Hooks** (`src/hooks/`): SessionStart, UserPromptSubmit, PreToolUse, PostToolUse and Stop handlers for Claude
+  Code and Codex. They talk to the owner (`src/hooks/owner_client.py`), keep their own state under
+  `~/.memory-owner/hook-state`, and submit observations in batches (`src/hooks/submit_spool.py`). While
+  `hook-state/submit.hold` exists nothing is submitted.
 
 ## Verification
-- Acceptance: `PYTHONPATH=. python scripts/acceptance_all_parts.py` -> `12 PASS | 0 XFAIL | 0 FAIL`. Runs on both models.
-- Per-tool latency + functional gate: `PYTHONPATH=. python scripts/bench_tools.py`
-  (hermetic; records cold + warm p50/p95 per tool, asserts zero errors + canary present).
-- Doc accuracy: `PYTHONPATH=. python scripts/check_docs.py` (this file and the other
-  current docs must match the code; wired into the test suite).
 
-## Known remaining (tracked in audits/MECE-docs-vs-code-2026-06-15.md)
-- Ingestion cleanup is claimed atomically through the shared KV store, including under stdio.
-- Bayesian query-time variable elimination in the lightweight backend is bounded
-  by the engine's 1.0s timeout, not by structure; node cardinality (vs parents)
-  is not capped (all nodes are 2-state today).
+- Doc accuracy: `python scripts/check_docs.py` (run by the unit suite through `tests/unit/test_docs_accuracy.py`).
+- Unit suite: `pytest tests/unit -q`. Integration: `pytest tests/integration -q` (CUDA worker environment and the
+  model required).
+- Production cutover, 2026-12-03: a fresh backup restored and compared; the store migrated and verified (ids
+  unchanged, search before and after); owner healthy; one read per agent token; a scripted first write found
+  again by search; a kv round trip; and a verified backup taken with the owner running. See
+  [OWNER-DEPLOYMENT.md](OWNER-DEPLOYMENT.md).

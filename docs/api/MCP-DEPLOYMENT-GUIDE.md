@@ -4,6 +4,8 @@
 **Date**: 2025-10-18
 **Status**: Production-Ready ✅
 
+> **Deployed shape**: a single owner process (`deploy/owner/owner.py`) is the only process that opens the data directory. It serves MCP Streamable HTTP at `http://127.0.0.1:47821/mcp` with a per-agent bearer token (`Authorization: Bearer <token>`), runs one tool call at a time, and supervises one worker (`python -m src.mcp.stdio_server`). Claude Code and Codex connect to the owner over HTTP; they do not launch their own stdio server. Running `src.mcp.stdio_server` directly is for development only, and only one process may open a data directory at a time. See [../OWNER-DEPLOYMENT.md](../OWNER-DEPLOYMENT.md).
+
 ## Executive Summary
 
 The **Memory MCP Triple System** is now fully tested and ready for deployment as an MCP (Model Context Protocol) memory tool. This guide provides step-by-step instructions for deploying the system and integrating it with Claude Desktop, ChatGPT, or other LLM clients.
@@ -56,7 +58,7 @@ pyyaml==6.0.1
 
 # Vector Layer
 chromadb>=1.0.0
-sentence-transformers>=5.1.0
+sentence-transformers>=5.1.0  # runtime for the pinned google/embeddinggemma-2 model
 
 # Graph Layer
 networkx>=3.5
@@ -114,9 +116,12 @@ mcp:
     port: 8080
 
 embeddings:
-  model: sentence-transformers/all-MiniLM-L6-v2
-  dimension: 384
-  device: cpu  # Change to 'cuda' if GPU available
+  # must restate the pin in src/indexing/embedding_pipeline.py, or the worker refuses to start embedding
+  model: google/embeddinggemma-2
+  revision: f9972ac22e696a105c482202646979e33e4b5a1e
+  device: cuda  # no CPU fallback
+  batch_size: 1
+  # dimension (768) is read from the model and recorded on each collection
 
 chunking:
   max_chunk_size: 512
@@ -331,17 +336,7 @@ storage:
 
 ### Model Selection
 
-For faster embeddings (lower accuracy):
-```yaml
-embeddings:
-  model: sentence-transformers/all-MiniLM-L6-v2  # Fast, 384-dim
-```
-
-For better accuracy (slower):
-```yaml
-embeddings:
-  model: sentence-transformers/all-mpnet-base-v2  # Better, 768-dim
-```
+There is one pinned embedding model, google/embeddinggemma-2 at revision f9972ac22e69 (float32, CUDA only). It is not configurable: a vector of another width or from another model is refused.
 
 ## Monitoring and Logging
 
@@ -413,19 +408,11 @@ rm -rf chroma_data
 python -m src.mcp.http_server
 ```
 
-### Issue: Embedding model download fails
+### Issue: Embedding model not found
 
-**Symptoms**: `Cannot connect to huggingface.co`
+**Symptoms**: the worker cannot load the embedding model
 
-**Solution**:
-```bash
-# Pre-download model
-python -c "from sentence_transformers import SentenceTransformer; SentenceTransformer('all-MiniLM-L6-v2')"
-
-# Or use local model path in config
-embeddings:
-  model: /path/to/local/model
-```
+**Solution**: the model is loaded offline from the local Hugging Face cache. Make sure google/embeddinggemma-2 at revision f9972ac22e69 is present in the cache, and that CUDA is available (there is no CPU fallback).
 
 ### Issue: Low detection accuracy
 

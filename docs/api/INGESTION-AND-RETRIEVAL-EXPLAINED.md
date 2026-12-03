@@ -48,15 +48,15 @@ Yes, an AI **can and should** add information to this memory system! The system 
 │ LAYER 3: EMBEDDING (Vector encoding)                             │
 │ ────────────────────────────────────────────────────────────────│
 │ • Component: EmbeddingPipeline                                    │
-│ • Model: sentence-transformers/all-MiniLM-L6-v2                  │
+│ • Model: google/embeddinggemma-2 (pinned, 768-dim)                  │
 │ • Process:                                                        │
-│   1. Convert each chunk → 384-dimensional vector                 │
+│   1. Convert each chunk → 768-dimensional vector                 │
 │   2. Vector captures semantic meaning (not just keywords)        │
-│   3. Similar meanings = close vectors in 384-D space             │
+│   3. Similar meanings = close vectors in 768-D space             │
 │                                                                   │
 │ • Example:                                                        │
 │   "Python is a programming language"                             │
-│   → [0.23, -0.15, 0.89, ..., 0.42]  (384 numbers)                │
+│   → [0.23, -0.15, 0.89, ..., 0.42]  (768 numbers)                │
 │                                                                   │
 │ • Why embeddings?                                                 │
 │   - Enables semantic search (meaning, not keywords)              │
@@ -78,7 +78,7 @@ Yes, an AI **can and should** add information to this memory system! The system 
 │ • Storage Structure:                                              │
 │   {                                                               │
 │     "id": "uuid-1234",                                            │
-│     "embedding": [0.23, -0.15, ...],  // 384-dim vector          │
+│     "embedding": [0.23, -0.15, ...],  // 768-dim vector          │
 │     "document": "Python is a programming language",               │
 │     "metadata": {                                                 │
 │       "file_path": "python_intro.md",                             │
@@ -144,13 +144,13 @@ Yes, an AI **can and should** add information to this memory system! The system 
 ┌──────────────────────────────────────────────────────────────────┐
 │ STEP 3: QUERY EMBEDDING (encode query)                           │
 │ ────────────────────────────────────────────────────────────────│
-│ • Same model as ingestion (all-MiniLM-L6-v2)                     │
-│ • Convert query → 384-dim vector                                 │
+│ • Same model as ingestion (QUERY prompt)                         │
+│ • Convert query → 768-dim vector                                 │
 │ • This vector will be compared to stored chunk vectors           │
 │                                                                   │
 │ • Example:                                                        │
 │   Query: "What is Python?"                                        │
-│   → [0.25, -0.13, 0.91, ..., 0.39]  (384 numbers)                │
+│   → [0.25, -0.13, 0.91, ..., 0.39]  (768 numbers)                │
 └─────────────────────────┬────────────────────────────────────────┘
                           ↓
 ┌──────────────────────────────────────────────────────────────────┐
@@ -224,7 +224,7 @@ Yes, an AI **can and should** add information to this memory system! The system 
 
 **Memory System**:
 1. **Chunking**: Text is small, creates 1 chunk
-2. **Embedding**: Converts to 384-dim vector
+2. **Embedding**: Converts to 768-dim vector
 3. **Indexing**: Stores in ChromaDB with metadata:
    - source: "ai_conversation"
    - created_by: "claude"
@@ -382,7 +382,7 @@ Content-Type: application/json
 
 **Storage Growth**:
 - 1,000 documents → ~5,000 chunks
-- ~5,000 chunks × 384 floats = ~7.5 MB vectors
+- ~5,000 chunks × 768 floats = ~15 MB vectors
 - Plus metadata + original text: ~20 MB total
 - ChromaDB persists to disk, no RAM limits
 
@@ -402,7 +402,7 @@ Content-Type: application/json
 
 1. **AI provides text** → "Store this conversation..."
 2. **System chunks it** → Semantic boundaries, 128-512 tokens
-3. **System embeds it** → 384-dim vectors capture meaning
+3. **System embeds it** → 768-dim vectors capture meaning
 4. **System indexes it** → ChromaDB for fast retrieval
 5. **AI queries later** → "What did we discuss about X?"
 6. **Mode detection adapts** → Right amount of context returned

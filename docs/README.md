@@ -6,6 +6,13 @@
 
 ---
 
+## Current references
+
+- [CURRENT.md](CURRENT.md) - current state of the system
+- [OWNER-DEPLOYMENT.md](OWNER-DEPLOYMENT.md) - how the deployed owner process runs and how agents connect
+
+---
+
 ## 📁 Documentation Structure
 
 This documentation is organized into logical categories for easy navigation:
@@ -169,7 +176,7 @@ User Query
 
 **Vector Database** (ChromaDB):
 - Embedded vector store with HNSW index
-- 384-dimensional embeddings (all-MiniLM-L6-v2)
+- 768-dimensional embeddings (google/embeddinggemma-2, one pinned model)
 - Semantic chunking (128-512 tokens at paragraph boundaries)
 
 **Mode Detection System**:
@@ -199,7 +206,7 @@ See the main [README.md](../README.md) in the project root for installation and 
 
 - **Python**: 3.10+
 - **ChromaDB**: Embedded vector database (HNSW index)
-- **Sentence-Transformers**: all-MiniLM-L6-v2 embeddings (384-dim)
+- **Embeddings**: google/embeddinggemma-2 (one pinned model, 768-dim, CUDA only)
 - **Model Context Protocol**: MCP server integration
 - **pytest**: Testing framework
 - **mypy**: Static type checking (strict mode)

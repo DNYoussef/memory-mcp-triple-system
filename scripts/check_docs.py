@@ -26,6 +26,7 @@ CURRENT_DOCS = [
     "docs/architecture/SELF-REFERENTIAL-MEMORY.md",
     "docs/integration/BEADS-MEMORY-MCP-INTEGRATION-MANIFEST.md",
     "docs/README.md",
+    "docs/OWNER-DEPLOYMENT.md",
 ]
 
 # Stale claims that contradict current reality (regex, reason).
@@ -40,6 +41,8 @@ BANNED = [
     (r"GET /tools", "wrong route; tool routes are JSON-body POST"),
     (r"27/27", "stale test count; link the live board instead"),
     (r"100% (test )?coverage", "stale coverage claim; link the live board"),
+    (r"MiniLM", "old embedder; the one pinned model is google/embeddinggemma-2 (768-dim, read from the model)"),
+    (r"\b384[- ]?(dim|dimension)", "old vector width; embeddinggemma-2 vectors are 768-dim, read from the model"),
 ]
 
 

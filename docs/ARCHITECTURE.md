@@ -65,7 +65,7 @@ With metadata features for:
 **Technology**: ChromaDB (embedded)
 
 **How it works**:
-1. Query text -> Embedding (sentence-transformers)
+1. Query text -> Embedding (google/embeddinggemma-2, QUERY prompt)
 2. Cosine similarity search in vector space
 3. Returns top-K most similar chunks
 
@@ -313,9 +313,15 @@ memory-mcp-triple-system/
 ```yaml
 # Vector Tier
 vector:
-  collection_name: memory_chunks
-  embedding_model: all-MiniLM-L6-v2
-  dimension: 384
+  collection_name: memory_chunks  # bound to the active generation in active-generation.json
+
+# Embeddings (must restate the pin in src/indexing/embedding_pipeline.py, or the worker refuses)
+embeddings:
+  model: google/embeddinggemma-2
+  revision: f9972ac22e696a105c482202646979e33e4b5a1e
+  device: cuda  # no CPU fallback
+  batch_size: 1
+  # dimension is read from the model (768) and recorded on each collection
 
 # HippoRAG Tier
 hipporag:

@@ -1,0 +1,29 @@
+{
+  "_what": "Example config for deploy/owner/owner.py. Paths only; tokens live in tokens_file. data_dir must exist. collection: memory_chunks on a new store, else the name in <data_dir>/active-generation.json.",
+  "data_dir": "C:/Users/<you>/.claude/memory-mcp-data",
+  "port": 47821,
+  "tokens_file": "C:/Users/<you>/.memory-owner/tokens.json",
+  "registry_path": "C:/path/to/memory-mcp-triple-system/src/mcp/tool_registry.py",
+  "worker_cmd": ["C:/path/to/venv/Scripts/python.exe", "-s", "-u", "-m", "src.mcp.stdio_server"],
+  "worker_cwd": "C:/path/to/memory-mcp-triple-system",
+  "worker_env": {
+    "MEMORY_MCP_DATA_DIR": "C:/Users/<you>/.claude/memory-mcp-data",
+    "HF_HOME": "C:/path/to/huggingface",
+    "HF_HUB_CACHE": "C:/path/to/huggingface/hub",
+    "HF_HUB_OFFLINE": "1",
+    "TRANSFORMERS_OFFLINE": "1",
+    "EMBEDDING_MODE": "local",
+    "CHROMA_OTEL_GRANULARITY": "none",
+    "PYTHONNOUSERSITE": "1",
+    "PYTHONIOENCODING": "utf-8",
+    "PYTHONDONTWRITEBYTECODE": "1",
+    "PYTHONPATH": "C:/path/to/memory-mcp-triple-system"
+  },
+  "log_dir": "C:/Users/<you>/.memory-owner/logs",
+  "collection": "memory_chunks",
+  "init_deadline_s": 120,
+  "first_call_deadline_s": 300,
+  "call_deadline_s": 120,
+  "breaker_threshold": 3,
+  "max_waiting": 5
+}

@@ -1,5 +1,7 @@
 # Quick Start - Memory MCP Triple System
 
+> **Deployed shape**: a single owner process (`deploy/owner/owner.py`) is the only process that opens the data directory. It serves MCP Streamable HTTP at `http://127.0.0.1:47821/mcp` with a per-agent bearer token (`Authorization: Bearer <token>`), runs one tool call at a time, and supervises one worker (`python -m src.mcp.stdio_server`). Claude Code and Codex connect to the owner over HTTP; they do not launch their own stdio server. Running `src.mcp.stdio_server` directly is for development only, and only one process may open a data directory at a time. See [OWNER-DEPLOYMENT.md](OWNER-DEPLOYMENT.md).
+
 ## ✅ Import Errors Fixed!
 
 All import errors have been resolved. The system is ready for production use.
@@ -43,7 +45,7 @@ IMPORT TEST RESULTS
 
 ---
 
-## Starting the MCP Server
+## Starting the MCP Server (development only, one process per data directory)
 
 ### Option 1: Direct Python
 ```bash

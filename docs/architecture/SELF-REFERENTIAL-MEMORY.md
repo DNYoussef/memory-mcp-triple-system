@@ -57,7 +57,7 @@ Each documentation chunk is stored with comprehensive metadata:
 ```json
 {
   "text": "The ingestion pipeline works in four layers...",
-  "embedding": [0.23, -0.15, 0.89, ...],  // 384-dim vector
+  "embedding": [0.23, -0.15, 0.89, ...],  // 768-dim vector
   "metadata": {
     "title": "Ingestion And Retrieval Explained",
     "filename": "INGESTION-AND-RETRIEVAL-EXPLAINED.md",
@@ -83,7 +83,7 @@ python scripts/ingest_documentation.py
 **What it does**:
 1. Loads all documentation files (4 markdown files)
 2. Chunks each file semantically (128-512 tokens per chunk)
-3. Generates embeddings (384-dim vectors)
+3. Generates embeddings (768-dim vectors)
 4. Indexes in ChromaDB with metadata
 5. Tests retrieval with sample queries
 
@@ -95,7 +95,7 @@ python scripts/ingest_documentation.py
 
 Step 1: Initialize Components
 ✓ SemanticChunker ready
-✓ EmbeddingPipeline ready (dim=384)
+✓ EmbeddingPipeline ready (dim=768)
 ✓ VectorIndexer ready
 
 Step 2: Collect Documentation Files
@@ -168,7 +168,7 @@ The ingestion pipeline works in four layers:
 
 1. INPUT LAYER: AI provides text/documents
 2. CHUNKING LAYER: SemanticChunker splits into 128-512 token chunks
-3. EMBEDDING LAYER: EmbeddingPipeline converts to 384-dim vectors
+3. EMBEDDING LAYER: EmbeddingPipeline converts to 768-dim vectors
 4. INDEXING LAYER: VectorIndexer stores in ChromaDB
 
 [More details from INGESTION-AND-RETRIEVAL-EXPLAINED.md...]
@@ -354,16 +354,10 @@ Documentation files are chunked at paragraph boundaries:
 
 ### Embedding Strategy
 
-Each chunk is converted to a 384-dimensional vector:
-- **Model**: sentence-transformers/all-MiniLM-L6-v2
-- **Dimension**: 384 (good balance of speed vs quality)
-- **Normalization**: L2 normalized (cosine similarity)
-
-**Why this model?**
-- Fast inference (~50ms per chunk)
-- Good semantic understanding
-- Small memory footprint (~90MB)
-- Pre-trained on semantic textual similarity
+Each chunk is converted to a 768-dimensional vector:
+- **Model**: google/embeddinggemma-2 (one pinned model, revision f9972ac22e69, float32, CUDA only, loaded offline from the local Hugging Face cache)
+- **Dimension**: 768, read from the model and recorded on each collection; a vector of another width or from another model is refused
+- **Prompts**: queries use the model's QUERY prompt, stored text the DOCUMENT prompt
 
 ### Indexing Strategy
 

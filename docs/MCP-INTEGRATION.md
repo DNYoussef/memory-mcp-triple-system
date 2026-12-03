@@ -6,13 +6,17 @@
 
 ---
 
+> **Deployed shape**: a single owner process (`deploy/owner/owner.py`) is the only process that opens the data directory. It serves MCP Streamable HTTP at `http://127.0.0.1:47821/mcp` with a per-agent bearer token (`Authorization: Bearer <token>`), runs one tool call at a time, and supervises one worker (`python -m src.mcp.stdio_server`). Claude Code and Codex connect to the owner over HTTP; they do not launch their own stdio server. Running `src.mcp.stdio_server` directly is for development only, and only one process may open a data directory at a time. See [OWNER-DEPLOYMENT.md](OWNER-DEPLOYMENT.md).
+
+---
+
 ## Overview
 
 The Memory MCP Triple System provides persistent, mode-aware memory management for AI assistants through the MCP (Model Context Protocol). It automatically adapts context based on query intent and maintains three-layer retention policies.
 
 ## Quick Setup
 
-### Claude Code / Claude Desktop Configuration
+### Claude Code / Claude Desktop Configuration (development only, one process per data directory)
 
 Add to your MCP configuration (`C:\Users\<username>\AppData\Roaming\Claude\claude_desktop_config.json` on Windows):
 
@@ -34,7 +38,7 @@ Add to your MCP configuration (`C:\Users\<username>\AppData\Roaming\Claude\claud
 }
 ```
 
-**Windows Example**:
+**Windows Example** (development only, one process per data directory):
 ```json
 "memory-mcp": {
   "command": "C:\\Projects\\memory-mcp-triple-system\\venv\\Scripts\\python.exe",
@@ -86,7 +90,7 @@ Store information with automatic layer assignment and metadata tagging.
 **Automatic Features**:
 - Layer assignment based on content type (short/mid/long-term)
 - Semantic chunking (128-512 tokens)
-- Vector embedding (384-dimensional)
+- Vector embedding (google/embeddinggemma-2, 768-dimensional)
 - HNSW indexing for fast retrieval
 
 **Example with Tagging Protocol**:
@@ -348,7 +352,7 @@ pip install chromadb
 
 - **Mode Detection**: 85%+ accuracy with 29 patterns
 - **Vector Search**: Sub-second retrieval with HNSW indexing
-- **Embedding Generation**: 384-dimensional vectors (all-MiniLM-L6-v2)
+- **Embedding Generation**: one pinned model, google/embeddinggemma-2 (768-dimensional, CUDA only)
 - **Chunking**: Semantic chunking (128-512 tokens)
 - **Test/Audit Status**: [../audits/STATUS-2026-06-13.md](../audits/STATUS-2026-06-13.md)
 
