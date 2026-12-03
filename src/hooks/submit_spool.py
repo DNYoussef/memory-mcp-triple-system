@@ -7,6 +7,11 @@ STATE/submit.lock through one open handle for its whole life, and a run that can
 drops the lock when the holder ends however it ends (crash, kill), and a live holder is never evicted, whatever its
 age. The file is never deleted; its age and content mean nothing.
 
+Hold switch: while STATE/submit.hold exists the submitter forms no batch and sends nothing; it exits at once and
+quietly. The hooks keep spooling, and outbox batches stay as they are. Cutover step 11 creates the file before the
+hooks are installed; it is removed after David approves the first write (Keel round 2 #7). The next run after that
+submits as usual.
+
   1. A session's spool becomes a batch when it holds BATCH_N observations, or when its newest is IDLE_S old (the
      session went quiet). The files are MOVED into outbox/<batch>/, so each observation is in exactly one place.
   2. Each outbox batch freezes payload.json once (text and metadata) and is sent unchanged until it is answered:
@@ -33,6 +38,10 @@ BATCH_N = int(os.environ.get("MEMORY_HOOK_BATCH_N", "50"))
 IDLE_S = float(os.environ.get("MEMORY_HOOK_IDLE_S", "900"))
 STORE_TIMEOUT_S = float(os.environ.get("MEMORY_HOOK_STORE_TIMEOUT", "1800"))  # owner deadlines x its queue
 MAX_TEXT = 6000
+
+
+def on_hold():
+    return (oc.STATE / "submit.hold").exists()
 
 
 def log(name, line):
@@ -125,9 +134,11 @@ def main():
         except OSError:
             return 0  # another submitter is running
         try:
+            if on_hold():
+                return 0  # first-write approval pending: nothing is formed or sent
             form_batches()
             for b in oc.dirs(oc.STATE / "outbox"):
-                if not send(b):
+                if on_hold() or not send(b):  # a hold placed during a run stops it before the next batch
                     break
         except Exception as e:  # a hook helper never raises into the client; the spool stays where it is
             log("submit.log", f"ERROR {type(e).__name__}: {str(e)[:160]}")
