@@ -32,9 +32,9 @@ CURRENT_DOCS = [
 # Stale claims that contradict current reality (regex, reason).
 BANNED = [
     (r"src\.mcp\.server\b", "dead entrypoint; real HTTP entry is src.mcp.http_server"),
-    (r"\b11 MCP tools\b", "tool count drift; 18 tools (use the names, see CURRENT.md)"),
-    (r"\b6 tools\b", "tool count drift; 18 tools"),
-    (r"\b14 tools\b", "tool count drift; 18 tools"),
+    (r"\b11 MCP tools\b", "tool count drift; use the names, see CURRENT.md"),
+    (r"\b6 tools\b", "tool count drift"),
+    (r"\b14 tools\b", "tool count drift"),
     (r"100:1", "false compression claim; SUMMARY_MAX_LEN budget, not 100:1"),
     (r"vector-only", "false; retrieval is vector+graph (+bayesian) fused"),
     (r"ready for implementation", "beads is implemented, not a plan"),
@@ -144,7 +144,6 @@ def main(argv=None):
     docs_root = args.docs_root.resolve()
     code_root = args.code_root.resolve()
     tools = harvest_tool_names(code_root)
-    new_tools = {"kv_get", "kv_set", "kv_delete", "context_retrieve"}
     violations = []
 
     for rel in CURRENT_DOCS:
@@ -156,12 +155,17 @@ def main(argv=None):
             m = re.search(rx, text, re.IGNORECASE)
             if m:
                 violations.append((rel, f"banned '{m.group(0)}' -> {reason}"))
-        # A doc that enumerates tools (lists vector_search + memory_store) must
-        # include the new tools, or its tool list is stale.
-        if "vector_search" in text and "memory_store" in text:
-            missing = [t for t in sorted(new_tools) if t not in text]
+        # A doc that enumerates tools (names over half the registry) must name
+        # every registered tool, or its tool list is stale.
+        missing = [t for t in sorted(tools) if t not in text]
+        if len(missing) < len(tools) / 2:
             if missing:
                 violations.append((rel, f"tool list missing: {', '.join(missing)}"))
+        # A stated tool count must be the registry's.
+        for m in re.finditer(r"\b(\d+) (?:MCP )?tools\b|\bTools \((\d+)\)", text):
+            n = int(m.group(1) or m.group(2))
+            if n != len(tools):
+                violations.append((rel, f"says '{m.group(0)}'; the registry has {len(tools)} tools"))
         # Ingestion store field is 'text', not 'content'.
         if "ingestion" in rel.lower() and re.search(r'"content"\s*:', text):
             violations.append((rel, 'store field is "text", not "content"'))

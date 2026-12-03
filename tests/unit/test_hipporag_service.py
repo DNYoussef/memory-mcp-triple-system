@@ -292,18 +292,17 @@ class TestExceptionHandling:
         with pytest.raises(RuntimeError, match="Get nodes failed"):
             hipporag_service.retrieve_multi_hop("test query")
 
-    def test_multi_hop_exception_in_expansion(self, hipporag_service, graph_service):
-        """Test exception handling in retrieve_multi_hop() during expansion."""
+    def test_multi_hop_exception_in_ranking(self, hipporag_service, graph_service):
+        """Test exception handling in retrieve_multi_hop() during PPR ranking (seeds go straight to PPR)."""
         # Add entity to graph
         graph_service.add_entity_node("test", "ORG", {"text": "Test"})
 
-        # Mock _expand_entities_multi_hop to raise exception
-        hipporag_service._expand_entities_multi_hop = Mock(
-            side_effect=RuntimeError("Expansion failed")
+        hipporag_service._ppr_rank_and_format = Mock(
+            side_effect=RuntimeError("Ranking failed")
         )
 
         # K7: a fault is raised to the caller, never returned as an empty result
-        with pytest.raises(RuntimeError, match="Expansion failed"):
+        with pytest.raises(RuntimeError, match="Ranking failed"):
             hipporag_service.retrieve_multi_hop("test")
 
     def test_get_query_nodes_no_entities(self, hipporag_service):
@@ -329,23 +328,6 @@ class TestExceptionHandling:
 
         # Should return empty list (line 352-353 coverage)
         assert nodes == []
-
-    def test_expand_entities_multi_hop_no_results(
-        self, hipporag_service, graph_service
-    ):
-        """Test _expand_entities_multi_hop when search finds nothing."""
-        # Add entity to graph
-        graph_service.add_entity_node("test", "ORG", {"text": "Test"})
-
-        # Mock multi_hop_search to return empty entities
-        hipporag_service.graph_query_engine.multi_hop_search = Mock(
-            return_value={"entities": [], "paths": []}
-        )
-
-        entities = hipporag_service._expand_entities_multi_hop(["test"], 3)
-
-        # Should return empty list (line 379-380 coverage)
-        assert entities == []
 
     def test_ppr_rank_and_format_no_ppr_scores(self, hipporag_service):
         """Test _ppr_rank_and_format when PPR returns no scores."""

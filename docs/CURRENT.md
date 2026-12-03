@@ -52,9 +52,9 @@ How the running system works. Where an older document under `docs/` disagrees wi
   code 3. Backups must skip this file.
 - `OBSIDIAN_VAULT_PATH` enables `obsidian_sync`; unset, the tool says it is not configured.
 
-## Tools (18)
+## Tools (19)
 
-vector_search, unified_search, memory_store, graph_query, bayesian_inference, entity_extraction,
+vector_search, unified_search, memory_store, graph_query, bayesian_inference, find_holes, entity_extraction,
 hipporag_retrieve, detect_mode, lifecycle_status, obsidian_sync, beads_ready_tasks, beads_task_detail,
 beads_query_tasks, observation_timeline, kv_get, kv_set, kv_delete, context_retrieve.
 Schemas: `src/mcp/tool_registry.py`.
@@ -77,7 +77,16 @@ Schemas: `src/mcp/tool_registry.py`.
   memories that mention the same entities.
 - **Bayesian** (`bayesian_inference`): a network built from the current stored-memory graph (parents capped,
   cached per graph version, built in the background for fused reads, so the tier contributes nothing until it
-  is ready).
+  is ready). This is the default backend (`belief_web.backend: pgmpy_legacy`).
+- **Belief web**: `memory_store` metadata may carry `beliefs` (key, claim, value, source_type, optional
+  observed_at, reliability, links) and `because`. They are recorded after the note is stored, in
+  `agent_kv.db` next to the KV store (`belief_web.ingest: false` turns recording off), once per note: a repeat of the same note records nothing again
+  (`Beliefs: recorded 0 (already recorded)`). A note with several project labels files its beliefs under the
+  first. `find_holes` (read-only) lists the weakest beliefs (contradicted, outdated_memory, contradicted_pair,
+  stale, unsupported, weak_load_bearing); `lifecycle_status` adds belief counts. With `belief_web.backend:
+  belief_web`, `bayesian_inference` answers from the belief web instead, matching the query to claims with the
+  pinned model (DOCUMENT prompt) at `belief_web.match_threshold` (default 0.7559, chosen on
+  `tests/fixtures/belief_match_labeled.json` by `scripts/choose_match_threshold.py`). Code: `src/belief_web/`.
 - **Unified fusion** (`unified_search`): recall all tiers -> combine (vector 0.4 / graph 0.4 / bayesian 0.2) ->
   filter -> dedupe -> rank -> rerank -> compress. Exact filters (`project`, `bead`, `who`, `when`) are applied
   before ranking. Degrades cleanly when a tier returns nothing.

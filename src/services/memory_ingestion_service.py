@@ -14,12 +14,18 @@ vector rows, graph and one logical event in plan order, re-verifies every author
   - a plan without its completion (a crash): proven-missing effects are repaired from the frozen plan and
     sidecar, without chunking, embedding or entity extraction again.
 Receipt files and their checks: src/stores/idem_v2.py.
+
+Beliefs (PLAN-B section 4.1): metadata `beliefs`/`because` are recorded in the belief web after the note is stored or
+verified. They are part of the caller metadata, so a repeat with other beliefs is a conflict like any other metadata
+change. Their recorded_at is the plan's frozen stored_at and every belief write is an upsert, so recording them again
+adds no row; a note whose chunks already carry live assertions is not written again at all.
 """
 
 import json
 import os
 import sqlite3
 import time
+from array import array
 from contextlib import closing
 from datetime import datetime
 from pathlib import Path
@@ -38,6 +44,91 @@ _RESERVED = frozenset({
     "last_accessed_ts", "access_count", "parent_text_length", "chunk_index", "total_chunks", "v2_note_key",
     "v2_chunk_id",
 })
+
+from src.belief_web.belief_store import (
+    BeliefStore,
+    BeliefValidationError,
+    locate_chunks,
+)
+from src.belief_web.solver import EDGE_TYPES, EdgeConflict
+
+BELIEF_FIELDS = {
+    "key",
+    "claim",
+    "value",
+    "source_type",
+    "observed_at",
+    "kind",
+    "quote",
+    "source_ref",
+    "reliability",
+    "half_life_days",
+    *EDGE_TYPES,
+}
+EDGE_WEIGHT = 0.5  # memory_store edges carry no weight of their own
+ERROR_CAP = 500  # chars per belief error, the stdio line cap (section 4.2)
+# Payload bounds, shared by memory_store and the backfill import. The plan sets
+# none; these sit far above any real memory (B-PR5 owner ruling on #11).
+MAX_BELIEFS = 50  # entries per memory
+MAX_LINKS = 20  # edge targets per entry, `because` included
+MAX_KEY = 200  # chars in a key, an edge target or a field name
+MAX_TEXT = 2000  # chars in any other text field (claim, quote, source_ref...)
+ERROR_BUDGET = 2000  # chars across all belief errors of one call
+
+
+def belief_limits(entries: Any, because: Any) -> str:
+    """The first size or count limit a belief payload breaks, else ''.
+
+    Pure and cheap, so every write path runs it before any embedding or
+    database work. Type errors are left to the validator.
+    """
+    if not isinstance(entries, list) or not isinstance(because, list):
+        return ""
+    if len(entries) > MAX_BELIEFS:
+        return f"{len(entries)} entries exceed the limit of {MAX_BELIEFS}"
+    if len(because) > MAX_LINKS:
+        return f"because: {len(because)} links exceed the limit of {MAX_LINKS}"
+    if any(isinstance(k, str) and len(k) > MAX_KEY for k in because):
+        return f"because: key longer than {MAX_KEY} chars"
+    for i, entry in enumerate(entries):
+        if not isinstance(entry, dict):
+            continue
+        lists = [entry[t] for t in EDGE_TYPES if isinstance(entry.get(t), list)]
+        links = len(because) + sum(map(len, lists))
+        if links > MAX_LINKS:
+            return f"beliefs[{i}]: {links} links exceed the limit of {MAX_LINKS}"
+        for name, value in entry.items():
+            if isinstance(name, str) and len(name) > MAX_KEY:
+                return f"beliefs[{i}]: field name longer than {MAX_KEY} chars"
+            short = name in ("key", *EDGE_TYPES)
+            for v in value if isinstance(value, list) else [value]:
+                if isinstance(v, str) and len(v) > (MAX_KEY if short else MAX_TEXT):
+                    return (
+                        f"beliefs[{i}]: {name} longer than "
+                        f"{MAX_KEY if short else MAX_TEXT} chars"
+                    )
+    return ""
+
+
+def cap_errors(errors: List[str], budget: int = ERROR_BUDGET) -> List[str]:
+    """Keep whole errors while they fit `budget` chars, then say how many were
+    cut. Each kept error leaves room for the notice the rest would need, so
+    the list, notice included, never passes the budget."""
+    out: List[str] = []
+    used = 0
+    for i, e in enumerate(errors):
+        rest = len(errors) - i - 1
+        reserve = len(_omitted(rest)) if rest else 0
+        if used + len(e) + reserve > budget:
+            out.append(_omitted(len(errors) - i))
+            break
+        out.append(e)
+        used += len(e)
+    return out
+
+
+def _omitted(n: int) -> str:
+    return f"... {n} more errors not shown"
 
 
 class MemoryIngestionService:
@@ -63,6 +154,7 @@ class MemoryIngestionService:
         kv_store=None,
         entity_fault: Optional[str] = None,
         store_without_graph: bool = False,
+        beliefs_enabled=True,
     ):
         # K8 r3 (David, 2026-11-24, Q6): without an entity extractor and a graph a new store is refused, naming
         # entity_fault (why the extractor failed to start). Only an explicit store_without_graph=True (a test or
@@ -78,6 +170,10 @@ class MemoryIngestionService:
         self._event_log = event_log
         self._chunker = chunker
         self._kv_store = kv_store
+        # Opened on first use next to the KV store (agent_kv.db), so a store
+        # without beliefs never creates the belief tables.
+        self._belief_store = None
+        self._beliefs_enabled = beliefs_enabled
         self._own_lock = write_lock(indexer)  # the Chroma folder's write boundary (no lifecycle manager given)
         if hasattr(indexer, "check_query"):
             # 1C r2/r3 (Keel F3): with the pinned model (DocumentEmbedder) the 1A provenance checks apply, and a
@@ -216,6 +312,8 @@ class MemoryIngestionService:
             caller = idem_v2.caller_metadata(metadata, os.getenv("MEMORY_MCP_PROJECT"))
         except ValueError as e:
             return {"success": False, "status": "invalid", "error": f"Invalid metadata: {e}"}
+        # Belief payload bounds, before any embedding or database work (an over-limit payload still stores the note)
+        limit_error = belief_limits(caller.get("beliefs", []), caller.get("because", []))
         try:
             store = self._store()
             manifest = store.bind()
@@ -252,6 +350,12 @@ class MemoryIngestionService:
         except Exception as e:  # BaseException (a crash, a kill) is never caught: no compensating writes
             return {"success": False, "status": "uncertain", "error": f"{durable_ack.MARK}: {e}"}
         first = plan["chunks"][0]["metadata"]
+        # 6. Beliefs, once the note is stored or verified. Absent keys add nothing to the reply.
+        beliefs = None
+        if "beliefs" in caller or "because" in caller:
+            # ponytail: a belief row holds one project; a note with several labels files its beliefs under the first
+            beliefs = self._record_beliefs(dict(caller, project=caller["project"][0]),
+                                           [c["text"] for c in plan["chunks"]], ids, first["stored_at"], limit_error)
         reply = {
             "success": True,
             "status": "already_stored" if complete else "stored",
@@ -267,6 +371,8 @@ class MemoryIngestionService:
         }
         if complete:
             reply["resolutions"] = found["resolutions"]
+        if beliefs is not None:
+            reply["beliefs"] = beliefs
         return reply
 
     @staticmethod
@@ -671,6 +777,168 @@ class MemoryIngestionService:
         except Exception as e:
             logger.warning(f"Hot/cold classification failed: {e}")
             return {"tier": "hot", "decay_score": 1.0, "lifecycle_stage": "active"}
+
+    # ------------------------------------------------------------------
+    # Beliefs (PLAN-B section 4.1)
+    # ------------------------------------------------------------------
+
+    def _record_beliefs(
+        self,
+        metadata: Dict[str, Any],
+        chunks: List[str],
+        chunk_ids: List[str],
+        recorded_at: str,
+        limit_error: str = "",
+    ) -> Dict[str, Any]:
+        """Record metadata `beliefs`/`because` under origin live (section 2.6).
+
+        A bad entry is rejected on its own (its savepoint rolls back) and
+        reported. The valid entries share ONE transaction, so any other write
+        failure leaves zero belief rows from this call. The memory itself is
+        already stored either way. A payload over the limits writes nothing.
+        Errors are sanitized with strip_private, then capped one by one and
+        in total.
+        """
+        from src.hooks.post_tool_handler import strip_private
+
+        errors: List[str] = []
+        recorded = 0
+        entries = metadata.get("beliefs", [])
+        because = metadata.get("because", [])
+        try:
+            if not self._beliefs_enabled:
+                raise BeliefValidationError(
+                    "belief ingestion is disabled (belief_web.ingest)"
+                )
+            if not isinstance(entries, list) or not isinstance(because, list):
+                raise BeliefValidationError("beliefs and because must be lists")
+            if because and not entries:
+                raise BeliefValidationError("because needs at least one belief")
+            if limit_error:
+                raise BeliefValidationError(limit_error)
+            store = self._beliefs()
+            if store.recorded_for("live", chunk_ids):  # a repeat or a repair: this note's beliefs are already in
+                return {"recorded": 0, "errors": [], "already_recorded": True}
+            links = [self._link(entry) for entry in entries]  # outside the lock
+            with store.batch():
+                for i, entry in enumerate(entries):
+                    key = entry.get("key") if isinstance(entry, dict) else None
+                    label = key if isinstance(key, str) else f"beliefs[{i}]"
+                    try:
+                        with store.batch():
+                            note = self._write_belief(
+                                store,
+                                entry,
+                                because,
+                                metadata,
+                                chunks,
+                                chunk_ids,
+                                recorded_at,
+                                links[i],
+                            )
+                        recorded += 1
+                        if note:
+                            errors.append(f"{label}: {note}")
+                    except (BeliefValidationError, EdgeConflict) as e:
+                        errors.append(f"{label}: {e}")
+        except BeliefValidationError as e:
+            errors.append(f"beliefs: {e}")
+        except Exception as e:
+            logger.warning(f"Belief write failed: {e}")
+            recorded = 0
+            errors.append(f"beliefs: not recorded ({e}); no belief rows kept")
+        return {
+            "recorded": recorded,
+            "errors": cap_errors([strip_private(e)[:ERROR_CAP] for e in errors]),
+        }
+
+    @staticmethod
+    def _write_belief(
+        store,
+        entry,
+        because,
+        metadata,
+        chunks,
+        chunk_ids,
+        recorded_at,
+        link,
+        origin="live",
+    ) -> str:
+        """One entry: an assertion row per chunk (the mention, located by the
+        quote rule), then its edges. Returns a non-fatal note, else ''.
+        The backfill import writes through here too, under its own origin."""
+        if not isinstance(entry, dict):
+            raise BeliefValidationError("entry must be an object")
+        unknown = sorted(set(entry) - BELIEF_FIELDS)
+        if unknown:
+            raise BeliefValidationError(f"unknown fields {unknown}")
+        key, claim, quote = entry.get("key"), entry.get("claim"), entry.get("quote")
+        if not isinstance(key, str) or not isinstance(entry.get("value"), bool):
+            raise BeliefValidationError("key must be text and value true or false")
+        if quote is not None and not isinstance(quote, str):
+            raise BeliefValidationError("quote must be text")
+        if claim is None and not store.exists(key):
+            raise BeliefValidationError("a new key needs a claim")
+        located = locate_chunks(chunks, quote)
+        for chunk_id, loc in zip(chunk_ids, located):
+            store.add_assertion(
+                origin,
+                key,
+                polarity=1 if entry["value"] else -1,
+                source_type=entry.get("source_type"),
+                observed_at=entry.get("observed_at", recorded_at),  # omitted only
+                recorded_at=recorded_at,
+                chunk_id=chunk_id,
+                source_ref=entry.get("source_ref"),
+                who=metadata.get("who"),
+                reliability=entry.get("reliability"),
+                located=loc,
+                kind=entry.get("kind"),
+                claim=claim,
+                half_life_days=entry.get("half_life_days"),
+            )
+        for edge_type in EDGE_TYPES:
+            targets = entry.get(edge_type, [])
+            if not isinstance(targets, list):
+                raise BeliefValidationError(f"{edge_type} must be a list of keys")
+            if edge_type == "depends_on":
+                targets = targets + because
+            for target in targets:
+                store.add_edge(origin, key, target, edge_type, EDGE_WEIGHT)
+        if claim is not None:
+            store.link(origin, key, claim, metadata.get("project"), *link)
+        if quote and len(chunks) > 1 and not any(located):
+            return "quote not found"
+        return ""
+
+    def _link(self, entry: Any) -> tuple:
+        """(entities, claim_vec, vec_model) for an entry's claim. Linking is
+        enrichment: a failure leaves NULLs and never rejects the belief."""
+        claim = entry.get("claim") if isinstance(entry, dict) else None
+        if not isinstance(claim, str) or not claim.strip():
+            return (None, None, None)
+        entities = vec = model = None
+        try:
+            if self._entity_service:
+                found = self._entity_service.extract_entities(claim)
+                entities = json.dumps(sorted({e["text"] for e in found}))
+        except Exception as e:
+            logger.warning(f"Belief entity linking failed: {e}")
+        try:
+            vec = array("f", idem_v2.as_vectors(self._embedder.encode([claim]), 1)[0]).tobytes()
+            model = getattr(self._embedder, "model_name", None)
+            model = model if isinstance(model, str) else None
+        except Exception as e:
+            logger.warning(f"Belief claim embedding failed: {e}")
+        return (entities, vec, model)
+
+    def _beliefs(self) -> BeliefStore:
+        if self._belief_store is None:
+            path = getattr(self._kv_store, "db_path", None)
+            if path is None:
+                raise RuntimeError("no belief store (KV store path unknown)")
+            self._belief_store = BeliefStore(str(path))
+        return self._belief_store
 
     def _run_lifecycle_maintenance(self) -> None:
         """Demote stale + archive demoted, LIFECYCLE_BATCH of each per store. Non-critical."""

@@ -342,6 +342,11 @@ class DocumentEmbedder:
             "prompt_name": DOCUMENT,
         }
 
+    @property
+    def model_name(self) -> str:
+        """The pinned model's id: belief claim vectors are tagged with it (vec_model) and matched only within it."""
+        return self._provider().model_name
+
     def encode(self, texts: List[str], prompt_name: str = DOCUMENT) -> np.ndarray:
         if prompt_name != DOCUMENT:
             raise EmbeddingProvenanceError(f"the document embedder serves only the {DOCUMENT} prompt")

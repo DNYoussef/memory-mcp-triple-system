@@ -24,6 +24,7 @@ def get_tool_definitions() -> List[Dict[str, Any]]:
         _hipporag_retrieve_tool(),
         _detect_mode_tool(),
         _lifecycle_status_tool(),
+        _find_holes_tool(),
         _obsidian_sync_tool(),
         _beads_ready_tasks_tool(),
         _beads_task_detail_tool(),
@@ -134,7 +135,98 @@ def _memory_store_tool() -> Dict[str, Any]:
             "type": "object",
             "properties": {
                 "text": {"type": "string", "description": "Content to store"},
-                "metadata": {"type": "object", "description": "Optional metadata"},
+                "metadata": {
+                    "type": "object",
+                    "description": "Optional metadata. Missing who/when/project/why are auto-filled and reported.",
+                    "properties": {
+                        "who": {
+                            "type": "string",
+                            "description": "Agent or person storing this",
+                        },
+                        "when": {
+                            "type": "string",
+                            "description": "ISO timestamp the fact refers to",
+                        },
+                        "project": {
+                            "type": "string",
+                            "description": "Project this memory belongs to",
+                        },
+                        "why": {
+                            "type": "string",
+                            "description": "Why this is stored (the reason or decision rationale)",
+                        },
+                        "beliefs": {
+                            "type": "array",
+                            "description": (
+                                "Optional claims this memory bears on. Each is recorded as "
+                                "evidence in the belief web; the reply says 'Beliefs: recorded N' "
+                                "and lists rejected entries."
+                            ),
+                            "items": {
+                                "type": "object",
+                                "properties": {
+                                    "key": {
+                                        "type": "string",
+                                        "description": "Stable claim key, e.g. nick.price_sheet.sent",
+                                    },
+                                    "claim": {
+                                        "type": "string",
+                                        "description": "Positive form of the claim; required for a new key",
+                                    },
+                                    "value": {
+                                        "type": "boolean",
+                                        "description": "true supports the claim, false denies it",
+                                    },
+                                    "source_type": {
+                                        "type": "string",
+                                        "enum": [
+                                            "witnessed",
+                                            "reported",
+                                            "inferred",
+                                            "assumed",
+                                        ],
+                                    },
+                                    "observed_at": {
+                                        "type": "string",
+                                        "description": "ISO time the fact was observed (default: now)",
+                                    },
+                                    "kind": {
+                                        "type": "string",
+                                        "enum": ["state", "plan", "fact"],
+                                    },
+                                    "quote": {
+                                        "type": "string",
+                                        "description": "Text that locates the claim in a long memory",
+                                    },
+                                    "source_ref": {
+                                        "type": "string",
+                                        "description": "External event id, e.g. gmail:sent:<msgid> or git:<sha>",
+                                    },
+                                    "reliability": {"type": "number"},
+                                    "half_life_days": {"type": "number"},
+                                    "supports": {
+                                        "type": "array",
+                                        "items": {"type": "string"},
+                                    },
+                                    "excludes": {
+                                        "type": "array",
+                                        "items": {"type": "string"},
+                                    },
+                                    "depends_on": {
+                                        "type": "array",
+                                        "items": {"type": "string"},
+                                    },
+                                },
+                                "required": ["key", "value", "source_type"],
+                            },
+                        },
+                        "because": {
+                            "type": "array",
+                            "items": {"type": "string"},
+                            "description": "Belief keys every belief in this memory depends on",
+                        },
+                    },
+                },
             },
             "required": ["text"],
         },
@@ -181,6 +273,24 @@ def _bayesian_inference_tool() -> Dict[str, Any]:
             "properties": {
                 "query": {"type": "string", "description": "Query text"},
                 "evidence": {"type": "object", "description": "Evidence mapping"},
+                "unknown_evidence": {
+                    "type": "string",
+                    "enum": ["refuse", "drop"],
+                    "description": (
+                        "belief_web backend: refuse (default) errors on an evidence key "
+                        "that is not a known belief or a value that is not true/false; "
+                        "drop skips them and lists them in ignored_evidence"
+                    ),
+                },
+                "top_k": {
+                    "type": "integer",
+                    "description": "belief_web backend: beliefs to answer (1-20)",
+                    "default": 3,
+                },
+                "now": {
+                    "type": "string",
+                    "description": "belief_web backend: ISO time to evaluate at (tests and replay)",
+                },
             },
             "required": ["query"],
         },
@@ -204,7 +314,7 @@ def _entity_extraction_tool() -> Dict[str, Any]:
                     "type": "array",
                     "items": {"type": "string"},
                     "description": "Entity types to extract (e.g., PERSON, ORG, CONCEPT)",
-                    "default": ["PERSON", "ORG", "GPE", "CONCEPT"],
+                    "default": ["PERSON", "ORG", "GPE", "PRODUCT", "LAW", "CONCEPT"],
                 },
             },
             "required": ["text"],
@@ -273,6 +383,57 @@ def _lifecycle_status_tool() -> Dict[str, Any]:
         "version": REGISTRY_VERSION,
         "description": "Get memory lifecycle statistics",
         "inputSchema": {"type": "object", "properties": {}},
+    }
+
+
+def _find_holes_tool() -> Dict[str, Any]:
+    """find_holes tool definition (PLAN-B section 5.2)."""
+    return {
+        "name": "find_holes",
+        "version": REGISTRY_VERSION,
+        "description": (
+            "Read-only: list the weakest beliefs in the belief web (contradicted, "
+            "outdated_memory, contradicted_pair, stale, unsupported, weak_load_bearing), "
+            "ranked by how much rests on them and how uncertain they are"
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "project": {
+                    "type": "string",
+                    "description": "Only beliefs recorded under this project",
+                },
+                "kinds": {
+                    "type": "array",
+                    "items": {
+                        "type": "string",
+                        "enum": [
+                            "contradicted",
+                            "outdated_memory",
+                            "contradicted_pair",
+                            "stale",
+                            "unsupported",
+                            "weak_load_bearing",
+                        ],
+                    },
+                    "description": "Hole kinds to list (default all)",
+                },
+                "min_load": {
+                    "type": "integer",
+                    "description": "Dependents needed for weak_load_bearing",
+                    "default": 2,
+                },
+                "limit": {
+                    "type": "integer",
+                    "description": "Holes to list (1-200)",
+                    "default": 20,
+                },
+                "now": {
+                    "type": "string",
+                    "description": "ISO time to evaluate at (tests and replay)",
+                },
+            },
+        },
     }
 
 
@@ -384,7 +545,7 @@ def _observation_timeline_tool() -> Dict[str, Any]:
                 "project": {"type": "string", "description": "Filter by project name"},
                 "obs_type": {
                     "type": "string",
-                    "description": "Filter by type: tool_use, code_change, error, decision, discovery, conversation",
+                    "description": "Filter by type: tool_use, code_change, error, decision, discovery, conversation. decision comes from a successful memory_store with metadata type=decision; conversation is not captured.",
                     "enum": [
                         "tool_use",
                         "code_change",

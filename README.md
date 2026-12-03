@@ -36,10 +36,10 @@ this branch starts from (`630c5906`); what changed and why is in [docs/CURRENT.m
 - **Hooks through the owner.** The Claude and Codex memory hooks in `src/hooks/` talk to the owner over HTTP and
   never open the data directory. They spool observations locally and submit them in batches.
 
-## The 18 MCP tools
+## The 19 MCP tools
 
 `memory_store`, `vector_search`, `unified_search`, `context_retrieve`, `graph_query`, `hipporag_retrieve`,
-`bayesian_inference`, `entity_extraction`, `detect_mode`, `lifecycle_status`, `observation_timeline`,
+`bayesian_inference`, `find_holes`, `entity_extraction`, `detect_mode`, `lifecycle_status`, `observation_timeline`,
 `obsidian_sync`, `kv_get`, `kv_set`, `kv_delete`, `beads_ready_tasks`, `beads_task_detail`, `beads_query_tasks`.
 Schemas: `src/mcp/tool_registry.py`.
 

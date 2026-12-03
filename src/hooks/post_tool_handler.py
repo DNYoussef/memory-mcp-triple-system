@@ -16,8 +16,8 @@ try:  # imported as the src.hooks package (tests, tools)
 except ImportError:  # run as a script from the flat installed folder (the hook entries)
     import owner_client as oc
 
-PRIVATE_RE = re.compile(r"<private>.*?</private>", re.DOTALL)
-PRIVATE_OPEN_RE = re.compile(r"<private>.*$", re.DOTALL)
+PRIVATE_RE = re.compile(r"<private>.*?</private>", re.DOTALL | re.IGNORECASE)
+PRIVATE_OPEN_RE = re.compile(r"<private>.*$", re.DOTALL | re.IGNORECASE)
 SECRET_PATTERNS = [
     re.compile(
         r"""(?i)\b([A-Z0-9_]*(?:API[_-]?KEY|TOKEN|SECRET|PASSWORD|PRIVATE[_-]?KEY)[A-Z0-9_]*)\s*[:=]\s*(?:"(?:\\.|[^"\\])*(?:"|$)|'(?:\\.|[^'\\])*(?:'|$)|[^\s,;]+)"""

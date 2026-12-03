@@ -10,7 +10,6 @@ NASA Rule 10 Compliant: All functions <=60 LOC
 import json
 import os
 import time
-import hashlib
 import asyncio
 import threading
 from datetime import datetime, timedelta
@@ -223,6 +222,7 @@ def handle_memory_store(
     text = arguments.get("text", "")
     metadata = _normalize_metadata_tags(arguments.get("metadata", {}))
     is_valid, missing = _validate_metadata(metadata)
+    filled: List[str] = []
 
     if not is_valid:
         policy = _get_tagging_policy(tool.config)
@@ -235,6 +235,7 @@ def handle_memory_store(
             }
         if policy["auto_fill"]:
             metadata = _autofill_metadata(metadata, missing)
+            filled = missing
             logger.warning(f"Auto-filled missing tags: {missing}")
 
     if not text:
@@ -269,18 +270,31 @@ def handle_memory_store(
         tagging_info = f"Tagged: WHO={enriched_metadata['agent_name']}, PROJECT={_recorded_project(result)}"
         lifecycle_info = f"Lifecycle: {result.get('lifecycle_tier', 'hot')}"
         chunk_info = f"Chunks: {', '.join(result.get('chunk_ids', []))}"
-        repeat_info = "\nStatus: already stored (verified, nothing changed)" if result.get("status") == "already_stored" else ""
+        notices = "\nStatus: already stored (verified, nothing changed)" if result.get("status") == "already_stored" else ""
+        notices += f"\nAuto-filled: {', '.join(filled)}" if filled else ""
+        # Belief lines come last, and only when beliefs were given.
+        beliefs = result.get("beliefs")
+        if beliefs is not None:
+            notices += f"\nBeliefs: recorded {beliefs['recorded']}"
+            if beliefs.get("already_recorded"):
+                notices += " (already recorded)"
+            if beliefs["errors"]:
+                notices += f"\nBelief errors: {'; '.join(beliefs['errors'])[:500]}"
 
-        return {
+        response = {
             "content": [
                 {
                     "type": "text",
-                    "text": f"Stored memory: {text[:100]}...\n{tagging_info}\n{lifecycle_info}\n{chunk_info}{repeat_info}",
+                    "text": f"Stored memory: {text[:100]}...\n{tagging_info}\n{lifecycle_info}\n{chunk_info}{notices}",
                 }
             ],
             "isError": False,
             "tags_auto_filled": missing if not is_valid else [],
         }
+        if beliefs is not None:
+            response["beliefs_recorded"] = beliefs["recorded"]
+            response["belief_errors"] = beliefs["errors"]
+        return response
 
     except Exception as e:
         return _text_result(f"Memory store error: {e}", True)
@@ -316,68 +330,10 @@ def _get_ingestion_service(tool: "NexusSearchTool"):
         chunker=getattr(vector_tool, "chunker", None),
         kv_store=getattr(tool, "kv_store", None),
         entity_fault=getattr(tool, "entity_service_error", None),
+        beliefs_enabled=_belief_web_config(tool).get("ingest", True),
     )
     setattr(tool, "_ingestion_service", service)
     return service
-
-
-def _store_entities_to_graph(
-    text: str, metadata: Dict[str, Any], tool: "NexusSearchTool", embedder
-) -> int:
-    """Extract and store entities to graph. Returns count added."""
-    if not tool.entity_service:
-        return 0
-
-    try:
-        from ..services.graph_service import GraphService
-
-        chunk_id = hashlib.md5(text.encode()).hexdigest()[:16]
-        entities = tool.entity_service.extract_entities(text)
-
-        if not entities:
-            return 0
-
-        # One chunk with its entities, edges and save as one write: a consolidation swap (it holds this lock from
-        # its copy to its swap) can neither drop part of it nor absorb an entity between its node and its edge.
-        with tool.graph_service.write_lock:
-            tool.graph_service.add_chunk_node(
-                chunk_id,
-                {
-                    "text": text[:500],
-                    "file_path": metadata.get("key", "manual_entry"),
-                    "timestamp": metadata.get("timestamp"),
-                },
-            )
-
-            entities_added = 0
-            for ent in entities:
-                entity_id = ent["text"].lower().replace(" ", "_")
-                tool.graph_service.add_entity_node(
-                    entity_id,
-                    ent["type"],
-                    {"text": ent["text"], "start": ent["start"], "end": ent["end"]},
-                )
-                tool.graph_service.add_relationship(
-                    chunk_id,
-                    GraphService.EDGE_MENTIONS,
-                    entity_id,
-                    {
-                        "entity_type": ent["type"],
-                        "position": ent["start"],
-                        "confidence": 0.8,
-                    },
-                )
-                try:
-                    tool.graph_service.link_similar_entities(entity_id, embedder=embedder)
-                except Exception:
-                    pass
-                entities_added += 1
-
-            tool.graph_service.save_graph()
-        return entities_added
-    except Exception as exc:
-        logger.error("graph store failed: %s", exc, exc_info=True)
-        return 0  # fail-safe count, but the failure is now visible
 
 
 def handle_graph_query(
@@ -434,12 +390,14 @@ def handle_entity_extraction(
     import re
 
     text = arguments.get("text", "")
-    entity_types = arguments.get("entity_types", ["PERSON", "ORG", "GPE", "CONCEPT"])
+    entity_types = arguments.get(
+        "entity_types", ["PERSON", "ORG", "GPE", "PRODUCT", "LAW", "CONCEPT"]
+    )
 
     try:
         if tool.entity_service:
-            entities = tool.entity_service.extract_entities_by_type(
-                text, entity_types, strict=True
+            entities = tool.entity_service.extract_entities_for_display(
+                text, entity_types
             )
         else:
             entities = []
@@ -502,15 +460,12 @@ def handle_hipporag_retrieve(
                 "text": "HIPPORAG UNAVAILABLE (vector fallback results)",
             })
 
-        if not entity_result.get("isError"):
-            seed_text = entity_result["content"][0]["text"]
-            # Retrieval uses retrieve_multi_hop's own token fallback, not these
-            # NER seeds, so a bare "Extracted 0 entities" line just reads as a
-            # false failure. Only surface seeds when some were actually found.
-            if not seed_text.startswith("Extracted 0 entities"):
-                content.append(entity_result["content"][0])
-        else:  # K7: say that seed extraction failed instead of dropping it
+        if entity_result.get("isError"):  # K7: say that seed extraction failed instead of dropping it
             content.append(entity_result["content"][0])
+        # The seed entities retrieval actually used (not the raw NER output).
+        seeds = getattr(results[0], "entities", None) if results else None
+        if seeds:
+            content.append({"type": "text", "text": f"Seeds: {', '.join(seeds)}\n"})
 
         for idx, result in enumerate(results, 1):
             if isinstance(result, dict):
@@ -659,13 +614,49 @@ def handle_lifecycle_status(
     entity_fault = getattr(tool, "entity_service_error", None)  # K8 r3: stores are refused while it lasts
     if entity_fault:
         stats = {**stats, "entity_extraction": {"status": "faulted", "error": entity_fault}}
-    return _text_result(json.dumps(stats), bool(stats.get("error")))
+    # Belief counts (PLAN-B section 5.2), read-only. A failure here is reported
+    # in the field and never breaks the lifecycle stats.
+    from datetime import timezone
+
+    from ..belief_web.holes import belief_counts
+
+    try:
+        beliefs = belief_counts(_belief_reader(tool), datetime.now(timezone.utc))
+    except Exception as exc:
+        logger.error(f"Belief counts failed: {exc}")
+        beliefs = {"error": f"belief counts failed: {exc}"}
+    return _text_result(json.dumps({**stats, "beliefs": beliefs}), bool(stats.get("error")))
+
+
+def handle_find_holes(
+    arguments: Dict[str, Any], tool: "NexusSearchTool"
+) -> Dict[str, Any]:
+    """Handle find_holes - weakest beliefs in the belief web (PLAN-B 5.2), read-only."""
+    from ..belief_web.belief_store import BeliefValidationError
+    from ..belief_web.holes import find_holes, parse_args
+
+    try:
+        args = parse_args(arguments)
+    except BeliefValidationError as e:
+        return _text_result(json.dumps({"error": str(e)}), True)
+    try:
+        payload = find_holes(_belief_reader(tool), **args)
+    except Exception as exc:
+        logger.error(f"find_holes failed: {exc}")
+        return _text_result(f"find_holes failed: {exc}", True)
+    return _text_result(json.dumps(payload, default=str))
 
 
 def handle_bayesian_inference(
     arguments: Dict[str, Any], tool: "NexusSearchTool"
 ) -> Dict[str, Any]:
     """Handle bayesian_inference - Probabilistic inference."""
+    backend = _belief_web_config(tool).get("backend", "pgmpy_legacy")
+    if backend == "belief_web":
+        return _handle_belief_web_inference(arguments, tool)
+    if backend != "pgmpy_legacy":
+        return _text_result(f"Unknown belief_web.backend {backend!r}", True)
+
     query = arguments.get("query", "")
     evidence = arguments.get("evidence")
 
@@ -770,6 +761,53 @@ def handle_bayesian_inference(
     if ignored:
         result = {**result, "ignored_evidence": ignored}
     return _text_result(json.dumps(result, default=str))
+
+
+def _belief_web_config(tool: "NexusSearchTool") -> Dict[str, Any]:
+    """The belief_web config section; absent or not a mapping means defaults."""
+    config = getattr(tool, "config", None)
+    section = config.get("belief_web") if isinstance(config, dict) else None
+    return section if isinstance(section, dict) else {}
+
+
+def _belief_reader(tool: "NexusSearchTool"):
+    """A read-only BeliefStore next to the KV store (agent_kv.db), or None while
+    no writer has created the belief tables yet. A read never creates them."""
+    reader = getattr(tool, "__dict__", {}).get("_belief_reader")
+    if reader is not None:
+        return reader
+    from ..belief_web.belief_store import BeliefStore
+
+    path = getattr(getattr(tool, "kv_store", None), "db_path", None)
+    if path is None:
+        raise RuntimeError("no belief store (KV store path unknown)")
+    reader = BeliefStore(str(path), readonly=True)
+    if not reader.has_schema():
+        reader.close()
+        return None
+    setattr(tool, "_belief_reader", reader)
+    return reader
+
+
+def _handle_belief_web_inference(
+    arguments: Dict[str, Any], tool: "NexusSearchTool"
+) -> Dict[str, Any]:
+    """bayesian_inference on the belief web (PLAN-B section 5.1), read-only."""
+    from ..belief_web.inference import MATCH_THRESHOLD, infer
+    from ..indexing.embedding_pipeline import DocumentEmbedder
+
+    threshold = _belief_web_config(tool).get("match_threshold", MATCH_THRESHOLD)
+    vector_tool = tool.vector_search_tool
+    try:
+        store = _belief_reader(tool)
+        # claims are compared with claims: the DOCUMENT prompt, as memory_store linked them
+        payload, is_error = infer(
+            arguments, store, DocumentEmbedder(lambda: vector_tool.embedder), threshold
+        )
+    except Exception as exc:
+        logger.error(f"Belief web inference failed: {exc}")
+        return _text_result(f"Bayesian inference failed: {exc}", True)
+    return _text_result(json.dumps(payload, default=str), is_error)
 
 
 def handle_unified_search(
@@ -915,7 +953,7 @@ def handle_beads_ready_tasks(
 
         task_lines = []
         for task in tasks:
-            priority_icon = ["", "P1", "P2", "P3", "P4", "P5"][min(task.priority, 5)]
+            priority_icon = f"P{task.priority}"
             task_lines.append(
                 f"[{task.id}] {priority_icon} {task.title} ({task.status})"
             )
@@ -1018,7 +1056,7 @@ def handle_beads_query_tasks(
 
         task_lines = []
         for task in tasks:
-            priority_icon = ["", "P1", "P2", "P3", "P4", "P5"][min(task.priority, 5)]
+            priority_icon = f"P{task.priority}"
             assignee_str = f" @{task.assignee}" if task.assignee else ""
             task_lines.append(
                 f"[{task.id}] {priority_icon} {task.title} ({task.status}){assignee_str}"
@@ -1239,6 +1277,7 @@ def handle_call_tool(
         "hipporag_retrieve": handle_hipporag_retrieve,
         "detect_mode": handle_detect_mode,
         "lifecycle_status": handle_lifecycle_status,
+        "find_holes": handle_find_holes,
         "obsidian_sync": handle_obsidian_sync,
         "beads_ready_tasks": handle_beads_ready_tasks,
         "beads_task_detail": handle_beads_task_detail,
