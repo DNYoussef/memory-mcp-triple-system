@@ -672,7 +672,7 @@ def test_schema_accepts_what_the_store_accepts():
     from src.mcp.tool_registry import _memory_store_tool
 
     schema = _memory_store_tool()["inputSchema"]
-    for meta in ({"project": "alpha"}, {"project": ["alpha", "beta"]}, {"why": {"reason": "x"}}, {"why": None}, {"who": None}):
+    for meta in ({"project": "alpha"}, {"project": ["alpha", "beta"]}, {"why": {"reason": "x"}}, {"why": None}, {"who": None}, {"who": 7}, {"who": False}, {"who": []}, {"who": {}}):
         jsonschema.validate({"text": "note", "metadata": meta}, schema)
     for meta in ({"project": 7}, {"project": ["alpha", 7]}):  # control: the schema can refuse
         with pytest.raises(jsonschema.ValidationError):
@@ -708,3 +708,32 @@ def test_retry_records_an_entry_that_became_valid(tmp_path, monkeypatch):
     got = rows(svc, "SELECT chunk_id, recorded_at FROM assertions WHERE belief_key='k.pending'")
     assert (first["chunk_id"], "2026-10-14T12:00:00.000000Z") in got
     assert svc.ingest("dependent note", meta)["beliefs"] == {"recorded": 0, "errors": [], "already_recorded": 2}
+
+
+# ---- Keel merge audit round 2: completion is a receipt per entry, never inferred from matching rows
+
+
+def test_same_key_entries_do_not_hide_each_other(tmp_path, monkeypatch):
+    """Two entries with the same key, source and polarity: one lands, one is rejected (a self edge). A retry
+    must report the rejection again; the landed sibling must not count for it."""
+    freeze(monkeypatch, T15)
+    svc = service(tmp_path)
+    meta = {"beliefs": [belief("k.same"), belief("k.same", depends_on=["k.same"])]}
+    first = svc.ingest("same key note", meta)["beliefs"]
+    assert first["recorded"] == 1 and len(first["errors"]) == 1
+    before = store_count(svc)
+    again = svc.ingest("same key note", meta)["beliefs"]
+    assert again == {"recorded": 0, "errors": first["errors"], "already_recorded": 1}
+    assert store_count(svc) == before
+
+
+def test_rejected_entry_stays_reported_after_a_merge(tmp_path, monkeypatch):
+    """A merge that makes a rejected entry's key equal a landed sibling's must not hide the rejection."""
+    freeze(monkeypatch, T15)
+    svc = service(tmp_path)
+    meta = {"beliefs": [belief("k.old"), belief("k.new", supports=["k.new"])]}
+    first = svc.ingest("merge note", meta)["beliefs"]
+    assert first["recorded"] == 1 and len(first["errors"]) == 1
+    svc._belief_store.merge("k.old", "k.new", "merge:test")
+    again = svc.ingest("merge note", meta)["beliefs"]
+    assert again["errors"] == first["errors"] and again["already_recorded"] == 1

@@ -49,7 +49,6 @@ from src.belief_web.belief_store import (
     BeliefStore,
     BeliefValidationError,
     locate_chunks,
-    source_id_for,
 )
 from src.belief_web.solver import EDGE_TYPES, EdgeConflict
 
@@ -797,9 +796,11 @@ class MemoryIngestionService:
         reported. The valid entries share ONE transaction, so any other write
         failure leaves zero belief rows from this call. The memory itself is
         already stored either way. A payload over the limits writes nothing.
-        A repeat or a repair of the note skips each entry that is already in
-        (counted in already_recorded) and tries the rest again, so a rejected
-        entry is reported again, or recorded once it has become valid.
+        Each entry that is written in full leaves a receipt (the note's first
+        chunk id and the entry's position) in the same savepoint. A repeat or
+        a repair of the note skips the entries with a receipt (counted in
+        already_recorded) and tries the rest again, so a rejected entry is
+        reported again, or recorded once it has become valid.
         Errors are sanitized with strip_private, then capped one by one and
         in total.
         """
@@ -821,8 +822,8 @@ class MemoryIngestionService:
             if limit_error:
                 raise BeliefValidationError(limit_error)
             store = self._beliefs()
-            done = store.recorded("live", chunk_ids)
-            todo = [(i, e) for i, e in enumerate(entries) if not self._entry_done(store, done, e, metadata)]
+            done = store.receipts(chunk_ids[0])
+            todo = [(i, e) for i, e in enumerate(entries) if i not in done]
             already = len(entries) - len(todo)
             links = {i: self._link(entry) for i, entry in todo}  # outside the lock
             with store.batch():
@@ -841,6 +842,7 @@ class MemoryIngestionService:
                                 recorded_at,
                                 links[i],
                             )
+                            store.add_receipt(chunk_ids[0], i)
                         recorded += 1
                         if note:
                             errors.append(f"{label}: {note}")
@@ -859,17 +861,6 @@ class MemoryIngestionService:
         if already:
             out["already_recorded"] = already
         return out
-
-    @staticmethod
-    def _entry_done(store, done, entry, metadata) -> bool:
-        """True when this note already holds the entry's assertion (same key, source and polarity)."""
-        if not isinstance(entry, dict):
-            return False
-        key, value, ref = entry.get("key"), entry.get("value"), entry.get("source_ref")
-        if not isinstance(key, str) or not isinstance(value, bool) or not isinstance(ref, (str, type(None))):
-            return False
-        polarity = 1 if value else -1
-        return (store.resolve(key), source_id_for(ref, metadata.get("who"), polarity), polarity) in done
 
     @staticmethod
     def _write_belief(

@@ -60,6 +60,7 @@ ARCHIVE_TABLES = (
     "assertions",
     "edges",
     "aliases",
+    "belief_receipts",
 )  # FK insert order
 TUPLE_COLS = (
     "origin",
@@ -130,6 +131,11 @@ SCHEMA = (
         origin TEXT NOT NULL,
         key TEXT NOT NULL,
         FOREIGN KEY(origin, key) REFERENCES beliefs(origin, key))""",
+    # One row per belief entry of a live note that was written in full: note = the note's first chunk id
+    # (content-derived), idx = the entry's position in the note's frozen `beliefs` list.
+    """CREATE TABLE IF NOT EXISTS belief_receipts (
+        note TEXT NOT NULL, idx INTEGER NOT NULL,
+        PRIMARY KEY(note, idx))""",
     "INSERT OR IGNORE INTO migrations (version, description, applied_at) "
     "VALUES ('008', 'Belief web tables (beliefs, assertions, edges, belief_seq, aliases)', datetime('now'))",
 )
@@ -887,18 +893,22 @@ class BeliefStore:
             is not None
         )
 
-    def recorded(self, origin: str, chunk_ids: Iterable[str]) -> set:
-        """The (belief_key, source_id, polarity) of every assertion of `origin`
-        that cites one of these chunks. Chunk ids are content-derived (mc2:), so
-        this is the idempotent store's record of which of a note's belief entries
-        are already in; an entry that was rejected is not in it."""
-        return set(
-            self._conn().execute(
-                "SELECT belief_key, source_id, polarity FROM assertions WHERE origin=? "
-                "AND chunk_id IN (SELECT value FROM json_each(?))",
-                (origin, json.dumps(list(chunk_ids))),
+    def receipts(self, note: str) -> set:
+        """Positions of the note's belief entries that are written in full. The
+        receipt is the only record of completion: it is never inferred from the
+        assertions, because two entries can reduce to the same evidence."""
+        return {
+            i
+            for (i,) in self._conn().execute(
+                "SELECT idx FROM belief_receipts WHERE note=?", (note,)
             )
-        )
+        }
+
+    def add_receipt(self, note: str, idx: int) -> None:
+        """Call inside the entry's own batch, after its last write, so the
+        receipt commits or rolls back with the entry's assertions and edges."""
+        with self.batch() as c:
+            c.execute("INSERT INTO belief_receipts(note, idx) VALUES(?, ?)", (note, idx))
 
     def mentions(self, name: str) -> List[Tuple[str, int, int]]:
         return sorted(

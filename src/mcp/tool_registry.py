@@ -139,7 +139,8 @@ def _memory_store_tool() -> Dict[str, Any]:
                     "type": "object",
                     "description": "Optional metadata. Missing who/when/project/why are auto-filled and reported.",
                     "properties": {
-                        "who": _nullable("string", "Agent or person storing this"),
+                        # untyped: the owner replaces who with the token's agent after validation
+                        "who": {"description": "Agent or person storing this"},
                         "when": {
                             "type": "string",
                             "description": "ISO timestamp the fact refers to",
