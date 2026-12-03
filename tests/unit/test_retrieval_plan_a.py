@@ -253,3 +253,14 @@ def test_t1f_rare_seed_outweighs_hub(tmp_path):
     w = engine._create_personalization_vector(["hub", "rare"])
     assert w["rare"] == pytest.approx(20 * w["hub"])
     assert sum(w.values()) == pytest.approx(1.0)
+
+
+# ---- merge 2026-12-03: the deployed token fallback survives Plan A's seed top-up ----
+
+
+def test_node_id_query_without_ner_falls_back_to_token_match(tmp_path):
+    """NER finds nothing and the query is a node id (oracle gate F queries "entity:a"): the deployed keyword
+    fallback seeds PPR from it, so the multi-hop read is not empty."""
+    gs = _graph(tmp_path, [("c1", ["entity:a"]), ("c2", ["entity:a", "entity:b"])], {"entity:a": "a", "entity:b": "b"})
+    h = HippoRagService(gs, StubNER())
+    assert set(_ids(h.retrieve_multi_hop("entity:a", max_hops=1, top_k=100))) == {"c1", "c2"}

@@ -389,7 +389,12 @@ class HippoRagService:
         query_entities = self._extract_query_entities(query)
         query_nodes = self._match_entities_to_nodes(query_entities)
 
-        # NER matched < 2 nodes: fill up to 2 seeds with phrase matches (rarest
+        # Same keyword fallback as retrieve() for short queries where NER finds
+        # nothing (the deployed seed path; oracle gate F queries a node id).
+        if not query_nodes:
+            query_nodes = self._match_query_tokens_to_nodes(query)
+
+        # Still < 2 nodes: fill up to 2 seeds with phrase matches (rarest
         # first) whose names are not already chosen. The cap keeps a pile of rare
         # phrase names from drowning the NER seed.
         if len(query_nodes) < 2:
