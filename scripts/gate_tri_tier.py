@@ -22,10 +22,9 @@ REINFORCE = [
 
 # One fused search must be answerable by all three tiers: the words find the note by meaning (vector), the
 # name is a graph entity (graph) and a network variable (Bayesian). The name is written as the notes write it
-# and as a person would type it. Measured 2026-12-04: with the node's own spelling ("wilhelmina zebra-quasar
-# reactor") the search path's Bayesian engine answers; with the name as written here it is asked for
-# "Wilhelmina", which is not a node, and the tier is reported degraded. Which of the two acceptance asks for is
-# the owner's decision; until it is made the gate asks the harder one.
+# and as a person would type it: the owner's decision of 2026-12-04. The node's own spelling ("wilhelmina")
+# always answered; the name as written did not until the engines mapped a name to its node
+# (src/bayesian/node_names.py), because the search path asks for the entity text ("Wilhelmina").
 FUSED_QUERY = "Wilhelmina Ashgrove zebra-quasar reactor"
 GRAPH_QUERY = "Wilhelmina Ashgrove triplecheck"
 ENTITY_NODES = {"wilhelmina_ashgrove", "wilhelmina", "ashgrove"}  # the node names the handler tries for the name

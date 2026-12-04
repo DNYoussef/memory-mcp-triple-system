@@ -11,6 +11,7 @@ from concurrent.futures import ThreadPoolExecutor, TimeoutError as FuturesTimeou
 
 from loguru import logger
 
+from .node_names import node_for
 from .lightweight_bayesian import (
     LightweightBayesianNetwork,
     LightweightVariableElimination,
@@ -51,7 +52,8 @@ class LightweightQueryEngine:
             return None
 
         evidence = evidence or {}
-        valid_query = [v for v in (query_vars or []) if v in net.nodes()]
+        named = (node_for(v, net.nodes()) for v in (query_vars or []))
+        valid_query = [node for node in named if node]
         valid_evidence = {k: v for k, v in evidence.items() if k in net.nodes()}
 
         if not valid_query:
