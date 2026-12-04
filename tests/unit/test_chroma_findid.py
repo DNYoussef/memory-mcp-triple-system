@@ -11,17 +11,31 @@ import pytest
 from chromadb.errors import InternalError
 
 from src.indexing.vector_indexer import ChromaReaderBroken, is_reader_error
-from tests.unit.test_1c_r2 import META, NOTES, env, make  # noqa: F401  (env and make are fixtures)
-from tests.unit.test_p2_chroma_reset import MARK, broken  # noqa: F401  (broken is a fixture)
+from tests.unit.test_1c_r2 import (
+    META,
+    NOTES,
+    env,  # noqa: F401  (fixture)
+    make,  # noqa: F401  (fixture)
+)
+from tests.unit.test_p2_chroma_reset import (
+    MARK,
+    broken,  # noqa: F401  (fixture)
+)
 
 FINDID = "Error executing plan: Internal error: Error finding id"
 
 
 def test_find_id_error_is_a_reader_error_and_nothing_broader_is():
     assert is_reader_error(InternalError(FINDID))
-    assert is_reader_error(InternalError("Error executing plan: Internal error: Error creating hnsw segment reader: "
-                                         "Nothing found on disk"))  # the existing lane is kept
-    assert not is_reader_error(InternalError("Error executing plan: Internal error: Error finding segment"))
+    assert is_reader_error(
+        InternalError(
+            "Error executing plan: Internal error: Error creating hnsw segment reader: "
+            "Nothing found on disk"
+        )
+    )  # the existing lane is kept
+    assert not is_reader_error(
+        InternalError("Error executing plan: Internal error: Error finding segment")
+    )
     assert not is_reader_error(InternalError("Error executing plan: something else"))
     assert not is_reader_error(RuntimeError(FINDID))  # only chromadb's InternalError
 
@@ -37,14 +51,18 @@ def test_repeat_store_reads_through_one_reset_on_find_id(make, env, broken):
     assert svc._indexer.client is not old  # the connection was replaced
 
 
-def test_find_id_on_the_fresh_connection_too_is_uncertain_with_the_marker(make, env, broken):
+def test_find_id_on_the_fresh_connection_too_is_uncertain_with_the_marker(
+    make, env, broken
+):
     svc = make()
     assert svc.ingest(NOTES[0], dict(META))["status"] == "stored"
     broken.error, broken.always = InternalError(FINDID), True
     again = svc.ingest(NOTES[0], dict(META))
     assert again["success"] is False and again["status"] == "uncertain", again
     assert MARK in again["error"] and "Error finding id" in again["error"], again
-    assert not (env / "lifecycle-v2" / "pending.json").exists()  # a repeat writes nothing
+    assert not (
+        env / "lifecycle-v2" / "pending.json"
+    ).exists()  # a repeat writes nothing
 
 
 def test_consolidation_reads_through_one_reset_on_find_id(make, env, broken):
@@ -61,5 +79,7 @@ def test_consolidation_surfaces_find_id_marked_when_it_stays(make, env, broken):
     for note in NOTES:
         assert svc.ingest(note, dict(META))["status"] == "stored"
     broken.error, broken.always = InternalError(FINDID), True
-    with pytest.raises(ChromaReaderBroken, match="CHROMA-READER-BROKEN.*Error finding id"):
+    with pytest.raises(
+        ChromaReaderBroken, match="CHROMA-READER-BROKEN.*Error finding id"
+    ):
         svc._lifecycle_manager.consolidate_similar(0.99)

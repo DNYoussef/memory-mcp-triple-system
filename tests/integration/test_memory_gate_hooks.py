@@ -32,7 +32,13 @@ class _Owner:
     """The owner's kv tools and reads, in memory. fail: an OwnerError kind every call raises."""
 
     def __init__(self, oc):
-        self.oc, self.kv, self.calls, self.fail, self.delete_fails = oc, {}, [], None, False
+        self.oc, self.kv, self.calls, self.fail, self.delete_fails = (
+            oc,
+            {},
+            [],
+            None,
+            False,
+        )
 
     def call(self, tool, arguments, agent, timeout=5.0):
         self.calls.append((agent, tool, dict(arguments)))
@@ -43,7 +49,11 @@ class _Owner:
         if tool == "kv_delete":
             if self.delete_fails:
                 return "not found"
-            return "deleted" if self.kv.pop(arguments["key"], None) is not None else "not found"
+            return (
+                "deleted"
+                if self.kv.pop(arguments["key"], None) is not None
+                else "not found"
+            )
         if tool == "context_retrieve":
             return "Relevant context to inject:\n[0.90] prior summary"
         if tool == "beads_ready_tasks":
@@ -57,7 +67,9 @@ def _state(tmp_path, monkeypatch):
     owner = _Owner(oc)
     monkeypatch.setattr(oc, "STATE", tmp_path / "hook-state")
     monkeypatch.setattr(oc, "call", owner.call)
-    monkeypatch.setattr(oc, "spawn_submitter", lambda: owner.calls.append(("-", "spawn", {})) or True)
+    monkeypatch.setattr(
+        oc, "spawn_submitter", lambda: owner.calls.append(("-", "spawn", {})) or True
+    )
     return oc, owner
 
 
@@ -101,7 +113,9 @@ def test_prompt_marker_and_recall_gate_are_prompt_scoped_and_one_shot(
     _invoke(prompt_marker_handler, {"session_id": session_id}, monkeypatch)
     next_marker = oc.get(session_id, "marker")
     assert next_marker and next_marker != marker
-    oc.put(session_id, f"recall-{marker}", "1")  # a receipt for the OLD prompt does not open the new one
+    oc.put(
+        session_id, f"recall-{marker}", "1"
+    )  # a receipt for the OLD prompt does not open the new one
 
     stdout, _ = _invoke(pre_tool_memory_gate, edit_payload, monkeypatch)
     assert json.loads(stdout)["hookSpecificOutput"]["permissionDecision"] == "deny"
@@ -205,8 +219,13 @@ def test_stop_gate_dirty_save_skip_and_spool_handoff(tmp_path, monkeypatch):
 
     # saved: Stop passes and hands the session's spool to the submitter, leaving the spool in place (Stop fires
     # per turn; the submitter, not Stop, moves observations)
-    oc.put(hook_session_id, "last_save_at", (dirty_at + timedelta(seconds=1)).isoformat())
-    oc.spool(hook_session_id, {"ts": dirty_at.isoformat(), "tool": "Edit", "project": "gate-test"})
+    oc.put(
+        hook_session_id, "last_save_at", (dirty_at + timedelta(seconds=1)).isoformat()
+    )
+    oc.spool(
+        hook_session_id,
+        {"ts": dirty_at.isoformat(), "tool": "Edit", "project": "gate-test"},
+    )
     _invoke(stop_handler, {"session_id": hook_session_id}, monkeypatch)
     assert ("-", "spawn", {}) in owner.calls
     assert oc.pending()[0] == 1, "Stop must not consume the spool itself"
@@ -248,15 +267,21 @@ def test_session_start_always_emits_health_last(tmp_path, monkeypatch):
 
     stdout, _ = _invoke(session_start_handler, payload, monkeypatch)
     assert stdout.rstrip().endswith("## Memory Store: ARMED")
-    assert owner.calls[0][1:] == ("context_retrieve", {"query": "session summary gate-test", "limit": 3,
-                                                       "mode": "execution"})
+    assert owner.calls[0][1:] == (
+        "context_retrieve",
+        {"query": "session summary gate-test", "limit": 3, "mode": "execution"},
+    )
 
     owner.fail = "notoken"  # was: the database file is missing
-    stdout, _ = _invoke(session_start_handler, {**payload, "session_id": "hook-three"}, monkeypatch)
+    stdout, _ = _invoke(
+        session_start_handler, {**payload, "session_id": "hook-three"}, monkeypatch
+    )
     assert stdout.rstrip().endswith("# Memory Store: DOWN (notoken)")
 
     owner.fail = "unknown"  # was: KVStore() raising (broken store)
-    stdout, _ = _invoke(session_start_handler, {**payload, "session_id": "hook-four"}, monkeypatch)
+    stdout, _ = _invoke(
+        session_start_handler, {**payload, "session_id": "hook-four"}, monkeypatch
+    )
     assert stdout.rstrip().endswith("# Memory Store: DOWN (unknown)")
 
 
@@ -266,9 +291,15 @@ def test_prompt_injection_is_read_only_gate_state(tmp_path, monkeypatch):
     oc, owner = _state(tmp_path, monkeypatch)
     project_dir = tmp_path / "gate-project"
     project_dir.mkdir()
-    oc.spool("earlier-session", {"ts": datetime.now(timezone.utc).isoformat(), "tool": "Bash",
-                                 "input": json.dumps({"command": "alpha canary command"}),
-                                 "project": "gate-project"})
+    oc.spool(
+        "earlier-session",
+        {
+            "ts": datetime.now(timezone.utc).isoformat(),
+            "tool": "Bash",
+            "input": json.dumps({"command": "alpha canary command"}),
+            "project": "gate-project",
+        },
+    )
 
     stdout, _ = _invoke(
         user_prompt_memory_handler,

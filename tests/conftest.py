@@ -38,7 +38,8 @@ def _release_chroma_backends(tmp_path_factory):
     Chroma flake lane: chromadb keeps one backend per folder for the life of the process (about 15 threads and
     7 MB each, growing). Never released, a full unit run ended with 107 backends, 1595 threads and 11.2 GB private
     memory, and one run failed with SQLite "out of memory" while opening a backend. Kept: backends made before the
-    test, outside the temp folders, or on the session's MEMORY_MCP_DATA_DIR (shared singletons may live there)."""
+    test, outside the temp folders, or on the session's MEMORY_MCP_DATA_DIR (shared singletons may live there).
+    """
     try:
         from chromadb.api.client import SharedSystemClient
     except ImportError:

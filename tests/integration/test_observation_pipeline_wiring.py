@@ -46,15 +46,31 @@ def test_hooks_reach_the_store_only_through_the_owner():
     http://127.0.0.1:47821/mcp), the same one the clients use."""
     import importlib
 
-    hook_files = sorted(p for p in (REPO_ROOT / "src" / "hooks").glob("*.py") if p.name != "__init__.py")
-    assert len(hook_files) == 8, [p.name for p in hook_files]  # all of them: 6 hooks, owner_client, submit_spool
+    hook_files = sorted(
+        p for p in (REPO_ROOT / "src" / "hooks").glob("*.py") if p.name != "__init__.py"
+    )
+    assert len(hook_files) == 8, [
+        p.name for p in hook_files
+    ]  # all of them: 6 hooks, owner_client, submit_spool
     for path in hook_files:
         mod = importlib.import_module(f"src.hooks.{path.stem}")
-        assert not hasattr(mod, "DEFAULT_DB"), f"{mod.__name__} still names a store file"
+        assert not hasattr(
+            mod, "DEFAULT_DB"
+        ), f"{mod.__name__} still names a store file"
         source = path.read_text(encoding="utf-8")
-        for needle in ("KVStore", "memory-mcp-data", DEFAULT_DB_NAME, "sqlite3", "chromadb", "src.stores", "from .."):
+        for needle in (
+            "KVStore",
+            "memory-mcp-data",
+            DEFAULT_DB_NAME,
+            "sqlite3",
+            "chromadb",
+            "src.stores",
+            "from ..",
+        ):
             assert needle not in source, f"{mod.__name__} mentions {needle}"
-    owner_client = (REPO_ROOT / "src" / "hooks" / "owner_client.py").read_text(encoding="utf-8")
+    owner_client = (REPO_ROOT / "src" / "hooks" / "owner_client.py").read_text(
+        encoding="utf-8"
+    )
     assert '"http://127.0.0.1:47821/mcp"' in owner_client
 
 
@@ -155,8 +171,10 @@ def test_post_tool_handler_captures_observation(tmp_path, monkeypatch):
 
     h.main()
 
-    obs = [json.loads(p.read_text(encoding="utf-8"))
-           for p in oc.obs_files(oc.STATE / "spool" / "hook-test-session")]
+    obs = [
+        json.loads(p.read_text(encoding="utf-8"))
+        for p in oc.obs_files(oc.STATE / "spool" / "hook-test-session")
+    ]
     assert any(
         canary in o["input"] for o in obs
     ), "PostToolUse handler did not persist the observation"

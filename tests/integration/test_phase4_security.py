@@ -24,7 +24,12 @@ def _spooled(hook_session_id):
     out = []
     for f in owner_client.obs_files(owner_client.STATE / "spool" / hook_session_id):
         o = json.loads(f.read_text(encoding="utf-8"))
-        out.append({"content": o["input"] + "\n" + o["result"], "metadata": {"is_error": o["error"]}})
+        out.append(
+            {
+                "content": o["input"] + "\n" + o["result"],
+                "metadata": {"is_error": o["error"]},
+            }
+        )
     return out
 
 

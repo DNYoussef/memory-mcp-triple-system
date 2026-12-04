@@ -18,7 +18,16 @@ from src.services.graph_service import GraphService
 from src.services.memory_ingestion_service import MemoryIngestionService
 from src.stores import durable_ack
 from tests.unit.test_1c_r2 import (  # noqa: F401  (env and make are fixtures)
-    META, NOTES, WIDTH, Embedder, consolidate_all, env, make, marker, repeat, store,
+    META,
+    NOTES,
+    WIDTH,
+    Embedder,
+    consolidate_all,
+    env,
+    make,
+    marker,
+    repeat,
+    store,
 )
 
 FAKE = "mc2:" + "0" * 64
@@ -36,7 +45,9 @@ def merged_and_archived(make, env):
     life = svc._lifecycle_manager
     assert consolidate_all(life) == 1
     survivor = svc._indexer.collection.get()["ids"][0]
-    row = svc._indexer.collection.get(ids=[survivor], include=["documents", "metadatas", "embeddings"])
+    row = svc._indexer.collection.get(
+        ids=[survivor], include=["documents", "metadatas", "embeddings"]
+    )
     assert life.demote_stale_chunks(-1) == 1 and life.archive_demoted_chunks(-1) == 1
     other, who = (NOTES[1], "unit:b") if survivor == a else (NOTES[0], "unit:a")
     return svc, survivor, row, other, who
@@ -48,14 +59,23 @@ def test_http_and_stdio_treat_key_case_alike(make, env):
 
     svc = make()
     conflict = dict(META, WHO="someone-else")
-    for normalize in (http_server._normalize_metadata, request_router._normalize_metadata_tags):
+    for normalize in (
+        http_server._normalize_metadata,
+        request_router._normalize_metadata_tags,
+    ):
         assert svc.ingest(NOTES[0], normalize(dict(conflict)))["status"] == "invalid"
     # agreeing aliases and uppercase-only keys: both transports name the same note
-    for i, meta in enumerate([dict(META, WHO=META["who"]), {k.upper(): v for k, v in META.items()}]):
+    for i, meta in enumerate(
+        [dict(META, WHO=META["who"]), {k.upper(): v for k, v in META.items()}]
+    ):
         text = f"{NOTES[1]} case {i}"
         via_http = svc.ingest(text, http_server._normalize_metadata(dict(meta)))
-        via_stdio = svc.ingest(text, request_router._normalize_metadata_tags(dict(meta)))
-        assert via_http["status"] == "stored" and via_stdio["status"] == "already_stored"
+        via_stdio = svc.ingest(
+            text, request_router._normalize_metadata_tags(dict(meta))
+        )
+        assert (
+            via_http["status"] == "stored" and via_stdio["status"] == "already_stored"
+        )
         assert via_http["chunk_ids"] == via_stdio["chunk_ids"]
 
 
@@ -63,8 +83,12 @@ def test_http_and_stdio_treat_key_case_alike(make, env):
 def test_merged_away_archived_original_sees_a_live_survivor(make, env):
     svc, survivor, row, other, who = merged_and_archived(make, env)
     assert repeat(make, other, who=who) == ("archived", [])
-    svc._indexer.collection.add(ids=[survivor], documents=row["documents"], metadatas=row["metadatas"],
-                                embeddings=row["embeddings"])  # the survivor is back, its lineage says archived
+    svc._indexer.collection.add(
+        ids=[survivor],
+        documents=row["documents"],
+        metadatas=row["metadatas"],
+        embeddings=row["embeddings"],
+    )  # the survivor is back, its lineage says archived
     uncertain(make, other, who=who)
 
 
@@ -90,7 +114,9 @@ def test_k5_record_waits_for_the_mutation_lock(make, env):
     try:
         worker.start()
         time.sleep(0.5)
-        assert record.read_bytes() == before  # another call's record is untouched while the lock is held
+        assert (
+            record.read_bytes() == before
+        )  # another call's record is untouched while the lock is held
     finally:
         lock.release()
         worker.join(60)
@@ -101,7 +127,9 @@ def test_graph_service_uses_the_one_data_root(tmp_path, monkeypatch):
     real_mkdir = Path.mkdir
 
     def inside(self, *args, **kwargs):
-        assert Path(self).resolve().is_relative_to(tmp_path.resolve()), f"mkdir outside the test root: {self}"
+        assert (
+            Path(self).resolve().is_relative_to(tmp_path.resolve())
+        ), f"mkdir outside the test root: {self}"
         return real_mkdir(self, *args, **kwargs)
 
     monkeypatch.setattr(Path, "mkdir", inside)
@@ -130,11 +158,25 @@ def test_lifecycle_loop_stops_at_an_unsettled_v2_journal(make, env):
     # P3 lifecycle cap: the pass runs oldest last_accessed_ts first (the v2 clock, naive utcnow), so the legacy
     # row is made newer (still stale under threshold -1) and the v2 row stays first in the loop
     newer = datetime.utcnow().timestamp() + 3600
-    col.add(ids=["legacy-1"], documents=["Legacy note text."], embeddings=[[0.5] * WIDTH],
-            metadatas=[{"stage": "active", "last_accessed_ts": newer, "file_path": "/legacy.md"}])
+    col.add(
+        ids=["legacy-1"],
+        documents=["Legacy note text."],
+        embeddings=[[0.5] * WIDTH],
+        metadatas=[
+            {"stage": "active", "last_accessed_ts": newer, "file_path": "/legacy.md"}
+        ],
+    )
     got = col.get(where={"stage": "active"})
-    order = [i for _, i in sorted((m["last_accessed_ts"], i) for i, m in zip(got["ids"], got["metadatas"]))]
-    assert order == [cid, "legacy-1"]  # precondition: the v2 row comes first in the loop
+    order = [
+        i
+        for _, i in sorted(
+            (m["last_accessed_ts"], i) for i, m in zip(got["ids"], got["metadatas"])
+        )
+    ]
+    assert order == [
+        cid,
+        "legacy-1",
+    ]  # precondition: the v2 row comes first in the loop
     life = svc._lifecycle_manager
 
     def fail(step):
@@ -162,8 +204,17 @@ def test_existing_shared_entity_keeps_its_attributes(make, env):
 def test_document_embedder_service_clears_an_injected_verifier(make, env):
     svc = make()
     store(svc, NOTES[0])
-    MemoryIngestionService(ep.DocumentEmbedder(lambda: None), svc._indexer, None, None, None, None, None, None,
-                           svc._kv_store)
+    MemoryIngestionService(
+        ep.DocumentEmbedder(lambda: None),
+        svc._indexer,
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
+        svc._kv_store,
+    )
     with pytest.raises(ep.EmbeddingProvenanceError):
         svc._indexer.search_similar(Embedder().encode(["q"])[0], top_k=1)
 
@@ -172,8 +223,12 @@ def test_injected_verifier_compares_the_revision(make, env):
     svc = make()
     store(svc, NOTES[0])
     col = svc._indexer.collection
-    col.modify(metadata={**{k: v for k, v in col.metadata.items() if not k.startswith("hnsw:")},
-                         "embedding_revision": "r-other"})
+    col.modify(
+        metadata={
+            **{k: v for k, v in col.metadata.items() if not k.startswith("hnsw:")},
+            "embedding_revision": "r-other",
+        }
+    )
     with pytest.raises(ep.CollectionModelMismatchError):
         svc._indexer.search_similar(Embedder().encode(["q"])[0], top_k=1)
 
@@ -182,17 +237,27 @@ def test_injected_verifier_refuses_an_unrecorded_collection_with_vectors(make, e
     svc = make()
     store(svc, NOTES[0])  # a published generation records its collection
     svc._indexer.use_collection("stray", metadata={"hnsw:space": "cosine"})
-    svc._indexer.collection.add(ids=["legacy-1"], documents=["Legacy."], embeddings=[[0.5] * WIDTH],
-                                metadatas=[{"stage": "active"}])
+    svc._indexer.collection.add(
+        ids=["legacy-1"],
+        documents=["Legacy."],
+        embeddings=[[0.5] * WIDTH],
+        metadatas=[{"stage": "active"}],
+    )
     with pytest.raises(ep.CollectionModelMismatchError):
         svc._indexer.search_similar([0.5] * WIDTH, top_k=1)
 
 
 def test_before_any_v2_write_the_stored_width_is_checked(make, env):
     # frozen gate F queries rows added without the store: no manifest, no record; the width is still checked
-    svc = make(type("NoSpec", (), {"encode": lambda self, texts: []})())  # declares no spec, like the oracle's
-    svc._indexer.collection.add(ids=["legacy-1"], documents=["Legacy."], embeddings=[[0.5] * WIDTH],
-                                metadatas=[{"stage": "active"}])
+    svc = make(
+        type("NoSpec", (), {"encode": lambda self, texts: []})()
+    )  # declares no spec, like the oracle's
+    svc._indexer.collection.add(
+        ids=["legacy-1"],
+        documents=["Legacy."],
+        embeddings=[[0.5] * WIDTH],
+        metadatas=[{"stage": "active"}],
+    )
     assert svc._indexer.search_similar([0.5] * WIDTH, top_k=1)
     with pytest.raises(ep.EmbeddingDimensionError):
         svc._indexer.search_similar([0.5] * (WIDTH + 1), top_k=1)
@@ -237,16 +302,24 @@ def test_survivor_membership_is_checked_against_the_plans(make, env):
 def test_l2_distances_are_reported_as_cosine_distances(env):
     index = VectorIndexer(str(env / "chroma"))
     index.use_collection("probe_l2", metadata={"hnsw:space": "l2"})
-    index.collection.add(ids=["u"], documents=["u"], embeddings=[[0.6, 0.8] + [0.0] * (WIDTH - 2)])
-    index.query_verifier = lambda vector, collection: None  # an explicitly trusted caller (this test)
+    index.collection.add(
+        ids=["u"], documents=["u"], embeddings=[[0.6, 0.8] + [0.0] * (WIDTH - 2)]
+    )
+    index.query_verifier = (
+        lambda vector, collection: None
+    )  # an explicitly trusted caller (this test)
     (hit,) = index.search_similar([1.0] + [0.0] * (WIDTH - 1), top_k=1)
-    assert hit["distance"] == pytest.approx(0.4, abs=1e-6)  # 1 - cosine, as on the cosine collection
+    assert hit["distance"] == pytest.approx(
+        0.4, abs=1e-6
+    )  # 1 - cosine, as on the cosine collection
 
 
 def test_standalone_indexer_binds_the_active_generation(make, env):
     svc = make()
     store(svc, NOTES[0])
-    assert svc._idem_migrate("g2", Embedder("unit-fixture-2", width=5, value=0.25))["success"]
+    assert svc._idem_migrate("g2", Embedder("unit-fixture-2", width=5, value=0.25))[
+        "success"
+    ]
     assert VectorIndexer(str(env / "chroma")).collection_name == "memory_chunks_g2"
 
 
@@ -271,8 +344,15 @@ def ingestion_embedders(src_root):
             name = getattr(func, "id", None) or getattr(func, "attr", None)
             if not isinstance(node, ast.Call) or name != "MemoryIngestionService":
                 continue
-            given = next((k.value for k in node.keywords if k.arg == "embedder"), node.args[0] if node.args else None)
-            ok = isinstance(given, ast.Call) and getattr(given.func, "id", getattr(given.func, "attr", None)) == "DocumentEmbedder"
+            given = next(
+                (k.value for k in node.keywords if k.arg == "embedder"),
+                node.args[0] if node.args else None,
+            )
+            ok = (
+                isinstance(given, ast.Call)
+                and getattr(given.func, "id", getattr(given.func, "attr", None))
+                == "DocumentEmbedder"
+            )
             found.append((path.name, node.lineno, ok))
     return found
 
@@ -280,13 +360,21 @@ def ingestion_embedders(src_root):
 def test_production_wiring_always_supplies_the_document_embedder(tmp_path):
     src = Path(__file__).resolve().parents[2] / "src"
     found = ingestion_embedders(src)
-    assert {f for f, _, _ in found} >= {"http_server.py", "request_router.py"}  # both transports
+    assert {f for f, _, _ in found} >= {
+        "http_server.py",
+        "request_router.py",
+    }  # both transports
     assert all(ok for _, _, ok in found), found
     # positive control: a wiring that injects the raw pipeline is caught
     planted = tmp_path / "http_server.py"
     text = (src / "mcp" / "http_server.py").read_text(encoding="utf-8")
     assert text.count("embedder=DocumentEmbedder(get_embedder)") == 1
-    planted.write_text(text.replace("embedder=DocumentEmbedder(get_embedder)", "embedder=get_embedder()"), encoding="utf-8")
+    planted.write_text(
+        text.replace(
+            "embedder=DocumentEmbedder(get_embedder)", "embedder=get_embedder()"
+        ),
+        encoding="utf-8",
+    )
     assert [ok for _, _, ok in ingestion_embedders(tmp_path)] == [False]
 
 
@@ -297,9 +385,14 @@ def test_stdio_reply_names_the_recorded_project(make, env, monkeypatch):
     from src.mcp import request_router
 
     monkeypatch.delenv("MEMORY_MCP_PROJECT", raising=False)
-    tool = SimpleNamespace(config={"tagging": {"strict": False, "auto_fill": True}}, _ingestion_service=make())
+    tool = SimpleNamespace(
+        config={"tagging": {"strict": False, "auto_fill": True}},
+        _ingestion_service=make(),
+    )
     meta = {k: v for k, v in META.items() if k != "project"}
-    reply = request_router.handle_memory_store({"text": NOTES[0], "metadata": meta}, tool)
+    reply = request_router.handle_memory_store(
+        {"text": NOTES[0], "metadata": meta}, tool
+    )
     assert reply["isError"] is False, reply
     text = reply["content"][0]["text"]
     assert "PROJECT=untagged" in text and "memory-mcp-triple-system" not in text

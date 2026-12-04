@@ -97,7 +97,9 @@ class TestNexusProcessor:
     def test_initialization(self, processor):
         """Test processor initialization."""
         assert processor.confidence_threshold == 0.3
-        assert processor.dedup_threshold == DEDUP_THRESHOLD  # 1A recalibrated (was 0.95)
+        assert (
+            processor.dedup_threshold == DEDUP_THRESHOLD
+        )  # 1A recalibrated (was 0.95)
         assert processor.weights == {"vector": 0.4, "hipporag": 0.4, "bayesian": 0.2}
 
     def test_recall_from_all_tiers(self, processor):

@@ -494,7 +494,9 @@ class TestRehydration:
             success = manager.rekindle_archived([0.1, 0.2, 0.3], "chunk1")
 
         assert success is True
-        mock_embedder.encode_single.assert_called_once_with("Full text from file", prompt_name=DOCUMENT)
+        mock_embedder.encode_single.assert_called_once_with(
+            "Full text from file", prompt_name=DOCUMENT
+        )
         call_args = mock_indexer.index_chunks.call_args
         assert call_args[1]["embeddings"] == [[0.9, 0.8, 0.7]]
 
@@ -671,7 +673,9 @@ class TestConsolidation:
         count = manager.consolidate_similar(threshold=0.95)
 
         assert count == 1
-        mock_embedder.encode_single.assert_called_once_with("Text A\n\nText B", prompt_name=DOCUMENT)
+        mock_embedder.encode_single.assert_called_once_with(
+            "Text A\n\nText B", prompt_name=DOCUMENT
+        )
         call_args = manager.vector_indexer.collection.update.call_args
         assert call_args[1]["embeddings"] == [[0.4, 0.6]]
 

@@ -37,7 +37,11 @@ class _Owner:
         if tool == "kv_get":
             return self.kv.get(arguments["key"], self.oc.KV_NOT_FOUND)
         if tool == "kv_delete":
-            return "deleted" if self.kv.pop(arguments["key"], None) is not None else "not found"
+            return (
+                "deleted"
+                if self.kv.pop(arguments["key"], None) is not None
+                else "not found"
+            )
         if tool == "context_retrieve":
             return "Relevant context to inject:\n[0.90] prior summary"
         if tool == "beads_ready_tasks":
@@ -84,7 +88,9 @@ def test_codex_apply_patch_is_gated_and_recorded(tmp_path, monkeypatch):
     start_output = json.loads(stdout)["hookSpecificOutput"]
     assert start_output["hookEventName"] == "SessionStart"
     assert start_output["additionalContext"].endswith("## Memory Store: ARMED")
-    assert {c[0] for c in owner.calls} == {"keel"}, "a Codex payload reads with the keel token"
+    assert {c[0] for c in owner.calls} == {
+        "keel"
+    }, "a Codex payload reads with the keel token"
 
     oc.put(session_id, "marker", marker)
     payload = {
@@ -174,21 +180,27 @@ def test_codex_stop_emits_json_on_success_and_exact_remedy_on_block(
     oc.put("owner-down", "last_edit_at", datetime.now(timezone.utc).isoformat())
     for kind in ("down", "unknown"):
         owner.fail = kind
-        stdout, stderr = _invoke(stop_handler, {**codex_stop, "session_id": "owner-down"}, monkeypatch)
+        stdout, stderr = _invoke(
+            stop_handler, {**codex_stop, "session_id": "owner-down"}, monkeypatch
+        )
         assert json.loads(stdout) == {}
         assert "owner not reachable" in stderr
     owner.fail = None
 
     # nothing unsaved: {} and no owner call
     n = len(owner.calls)
-    stdout, _ = _invoke(stop_handler, {**codex_stop, "session_id": session_id}, monkeypatch)
+    stdout, _ = _invoke(
+        stop_handler, {**codex_stop, "session_id": session_id}, monkeypatch
+    )
     assert json.loads(stdout) == {}
     assert len(owner.calls) == n
 
     # Codex blocks with a JSON decision on stdout, exit 0: codex-cli 0.153 ends the turn on exit 2 without showing
     # stderr to the model (real-client rehearsal 2026-12-02, work/hooks-owner/rc/probe-202118)
     oc.put(session_id, "last_edit_at", datetime.now(timezone.utc).isoformat())
-    stdout, stderr = _invoke(stop_handler, {**codex_stop, "session_id": session_id}, monkeypatch)
+    stdout, stderr = _invoke(
+        stop_handler, {**codex_stop, "session_id": session_id}, monkeypatch
+    )
     block = json.loads(stdout)
     assert block["decision"] == "block"
     assert "ToolSearch" not in block["reason"]

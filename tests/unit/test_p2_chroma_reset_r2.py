@@ -17,7 +17,13 @@ from chromadb.errors import InternalError
 
 from src.indexing.vector_indexer import VectorIndexer
 from src.stores import durable_ack
-from tests.unit.test_1c_r2 import META, NOTES, Embedder, env, make  # noqa: F401  (env and make are fixtures)
+from tests.unit.test_1c_r2 import (
+    META,
+    NOTES,
+    Embedder,
+    env,  # noqa: F401  (fixture)
+    make,  # noqa: F401  (fixture)
+)
 from tests.unit.test_p2_chroma_reset import broken  # noqa: F401  (fixture)
 from tests.unit.test_p2_legacy_migration import LEGACY, legacy_store
 
@@ -56,7 +62,10 @@ def in_thread(fn):
 
 # ---------------------------------------------------------------- F1: a reset waits for writers
 
-def test_a_search_reset_waits_for_a_writer_in_another_thread(make, env, broken, monkeypatch):
+
+def test_a_search_reset_waits_for_a_writer_in_another_thread(
+    make, env, broken, monkeypatch
+):
     svc = make()
     assert svc.ingest(NOTES[0], dict(META))["status"] == "stored"
     ix = svc._indexer
@@ -64,7 +73,9 @@ def test_a_search_reset_waits_for_a_writer_in_another_thread(make, env, broken, 
     broken.backends.append(ix.client._server)
     reached = watch_reset(monkeypatch, ix)
     with svc._mutation_lock():
-        thread, done, hits, errors = in_thread(lambda: ix.search_similar([0.5] * 8, top_k=1))
+        thread, done, hits, errors = in_thread(
+            lambda: ix.search_similar([0.5] * 8, top_k=1)
+        )
         assert reached.wait(WAIT), "the search never reached its reset"
         crossed = done.wait(1.5)
     thread.join(WAIT)
@@ -83,13 +94,17 @@ def test_a_reset_waits_for_an_indexer_write(make, env, broken, monkeypatch):
 
     def rows_problem(indexer, *args, **kw):  # runs after the add, inside the write
         if "thread" not in seen:
-            seen["thread"] = in_thread(lambda: other.read(lambda c: c.get(include=["embeddings"])))
+            seen["thread"] = in_thread(
+                lambda: other.read(lambda c: c.get(include=["embeddings"]))
+            )
             seen["crossed"] = seen["thread"][1].wait(1.5)
         return real(indexer, *args, **kw)
 
     monkeypatch.setattr(durable_ack, "rows_problem", rows_problem)
     monkeypatch.setattr(ix, "check_write", lambda embeddings: None)
-    ix.index_chunks([{"id": "w1", "text": "written", "metadata": {"stage": "active"}}], [[0.5] * 8])
+    ix.index_chunks(
+        [{"id": "w1", "text": "written", "metadata": {"stage": "active"}}], [[0.5] * 8]
+    )
     thread, done, out, errors = seen["thread"]
     thread.join(WAIT)
     assert not seen["crossed"], "RESET-CROSSED-INDEXER-WRITE"
@@ -97,9 +112,12 @@ def test_a_reset_waits_for_an_indexer_write(make, env, broken, monkeypatch):
     assert ix.collection.get(ids=["w1"])["ids"] == ["w1"]
 
 
-def test_a_reader_waits_for_a_migration_then_reads_the_published_generation(make, env, broken, monkeypatch):
+def test_a_reader_waits_for_a_migration_then_reads_the_published_generation(
+    make, env, broken, monkeypatch
+):
     """Keel r1's interleaving: a reader thread hits the error while the migration holds the write lock. It must wait
-    (not stop the backend the migration writes through), and then read the published generation on a fresh one."""
+    (not stop the backend the migration writes through), and then read the published generation on a fresh one.
+    """
     legacy_store(env)
     svc = make()
     ix = svc._indexer
@@ -108,7 +126,9 @@ def test_a_reader_waits_for_a_migration_then_reads_the_published_generation(make
     def checkpoint(step):
         if step == "migration:collection":
             broken.backends.append(ix.client._server)
-            seen["thread"] = in_thread(lambda: ix.read(lambda c: c.get(include=["embeddings"])))
+            seen["thread"] = in_thread(
+                lambda: ix.read(lambda c: c.get(include=["embeddings"]))
+            )
             seen["reached"] = reached.wait(WAIT)
             seen["crossed"] = seen["thread"][1].wait(1.5)
 
@@ -119,11 +139,15 @@ def test_a_reader_waits_for_a_migration_then_reads_the_published_generation(make
     thread.join(WAIT)
     assert seen["reached"] and not seen["crossed"], "RESET-CROSSED-MIGRATION"
     assert not errors, errors
-    assert sorted(out[0]["ids"]) == LEGACY["ids"] and all(len(v) == 5 for v in out[0]["embeddings"])
+    assert sorted(out[0]["ids"]) == LEGACY["ids"] and all(
+        len(v) == 5 for v in out[0]["embeddings"]
+    )
     assert ix.collection_name == "memory_chunks_g2"
 
 
-def test_a_writers_own_reset_mid_migration_leaves_no_stale_target(make, env, broken, monkeypatch):
+def test_a_writers_own_reset_mid_migration_leaves_no_stale_target(
+    make, env, broken, monkeypatch
+):
     """A read in the migrating thread resets (the lock re-enters); publication must use a handle on the new backend."""
     legacy_store(env)
     svc = make()
@@ -138,7 +162,9 @@ def test_a_writers_own_reset_mid_migration_leaves_no_stale_target(make, env, bro
     reply = svc._idem_migrate("g2", Embedder("unit-fixture-2", width=5, value=0.25))
     assert reply["success"] and reply["rows"] == 3, reply
     got = ix.read(lambda c: c.get(include=["embeddings"]))
-    assert ix.collection_name == "memory_chunks_g2" and sorted(got["ids"]) == LEGACY["ids"]
+    assert (
+        ix.collection_name == "memory_chunks_g2" and sorted(got["ids"]) == LEGACY["ids"]
+    )
     assert ix.collection.metadata["generation"] == "g2"
 
 
@@ -152,7 +178,9 @@ def test_two_readers_failing_on_one_backend_stop_it_once(make, monkeypatch):
         return real_stop(self)
 
     monkeypatch.setattr(System, "stop", stop)
-    gate, retried = threading.Barrier(2, timeout=WAIT), threading.Barrier(2, timeout=WAIT)
+    gate, retried = threading.Barrier(2, timeout=WAIT), threading.Barrier(
+        2, timeout=WAIT
+    )
     attempts = threading.local()
 
     def fn(col):
@@ -174,7 +202,9 @@ def test_two_readers_failing_on_one_backend_stop_it_once(make, monkeypatch):
     assert hasattr(servers[0], "bindings"), "A-READER-STOPPED-THE-OTHERS-FRESH-BACKEND"
 
 
-def test_an_indexer_joins_its_folder_only_once_its_collection_is_bound(env, monkeypatch):
+def test_an_indexer_joins_its_folder_only_once_its_collection_is_bound(
+    env, monkeypatch
+):
     """Assayer r1 #2: a reset during another indexer's construction must neither fail on its unbound collection nor
     leave it on the stopped backend."""
     first = VectorIndexer(str(env / "chroma"))
@@ -193,17 +223,22 @@ def test_an_indexer_joins_its_folder_only_once_its_collection_is_bound(env, monk
     assert not seen["crossed"], "RESET-CROSSED-CONSTRUCTION"
     assert not errors, errors
     assert late.collection._client is first.collection._client is first.client._server
-    assert late.collection.name == "r2_late" and hasattr(late.client._server, "bindings")
+    assert late.collection.name == "r2_late" and hasattr(
+        late.client._server, "bindings"
+    )
 
 
 # ---------------------------------------------------------------- F2: the failed backend is released
+
 
 def test_after_a_failed_fresh_read_the_failed_backends_are_released(make, env, broken):
     svc = make()
     assert svc.ingest(NOTES[0], dict(META))["status"] == "stored"
     broken.always = True
     reply = svc.ingest(NOTES[0], dict(META))
-    assert reply["status"] == "uncertain" and "CHROMA-READER-BROKEN" in reply["error"], reply
+    assert (
+        reply["status"] == "uncertain" and "CHROMA-READER-BROKEN" in reply["error"]
+    ), reply
     assert "restart" not in reply["error"], reply
     failed = list(broken.seen)
     assert len({id(b) for b in failed}) == 2
@@ -213,7 +248,10 @@ def test_after_a_failed_fresh_read_the_failed_backends_are_released(make, env, b
 
 # ---------------------------------------------------------------- F3: one retry authority
 
-def test_a_read_that_went_through_a_reset_is_not_replayed_by_db_retry(make, monkeypatch):
+
+def test_a_read_that_went_through_a_reset_is_not_replayed_by_db_retry(
+    make, monkeypatch
+):
     """Keel r1 F3 (work/keel-chroma-audit-r1/product/tests/unit/test_audit_retry.py), through the public search."""
     index = make()._indexer
     monkeypatch.setattr(index, "check_query", lambda v: None)
@@ -237,7 +275,10 @@ def test_a_read_that_went_through_a_reset_is_not_replayed_by_db_retry(make, monk
 
 # ---------------------------------------------------------------- Assayer 4: the recorded width
 
-def test_recorded_width_refuses_an_unreadable_database_and_a_width_that_is_not_positive(tmp_path):
+
+def test_recorded_width_refuses_an_unreadable_database_and_a_width_that_is_not_positive(
+    tmp_path,
+):
     bad = tmp_path / "not-sqlite.sqlite3"
     bad.write_bytes(b"this is not a database" * 64)
     with pytest.raises(ValueError, match="cannot read"):
@@ -246,7 +287,10 @@ def test_recorded_width_refuses_an_unreadable_database_and_a_width_that_is_not_p
     con = sqlite3.connect(db)
     with con:
         con.execute("CREATE TABLE collections (name TEXT, dimension INTEGER)")
-        con.executemany("INSERT INTO collections VALUES (?, ?)", [("zero", 0), ("minus", -3), ("ok", 384), ("none", None)])
+        con.executemany(
+            "INSERT INTO collections VALUES (?, ?)",
+            [("zero", 0), ("minus", -3), ("ok", 384), ("none", None)],
+        )
     con.close()
     for name in ("zero", "minus"):
         with pytest.raises(ValueError, match="not a positive"):
@@ -256,7 +300,9 @@ def test_recorded_width_refuses_an_unreadable_database_and_a_width_that_is_not_p
     assert durable_ack.collection_dimension(db, "absent") is None
 
 
-def test_a_legacy_store_with_a_recorded_width_that_is_not_positive_is_uncertain(make, env):
+def test_a_legacy_store_with_a_recorded_width_that_is_not_positive_is_uncertain(
+    make, env
+):
     from src.stores import idem_v2
 
     legacy_store(env)

@@ -22,7 +22,9 @@ class _FakeModel:
     def encode(self, texts, prompt_name, **_):
         rows = []
         for t in texts:
-            seed = int.from_bytes(hashlib.sha1((prompt_name + t).encode()).digest()[:4], "little")
+            seed = int.from_bytes(
+                hashlib.sha1((prompt_name + t).encode()).digest()[:4], "little"
+            )
             v = np.random.default_rng(seed).normal(size=DIM)
             rows.append(v / np.linalg.norm(v))
         return np.asarray(rows, dtype=np.float32)
@@ -38,7 +40,11 @@ def _temp_store_is_the_configuration(monkeypatch):
 @pytest.fixture
 def pinned(monkeypatch):
     pipe = object.__new__(ep.EmbeddingPipeline)
-    pipe.model, pipe.model_name, pipe.revision = _FakeModel(), ep.PIN_MODEL, ep.PIN_REVISION
+    pipe.model, pipe.model_name, pipe.revision = (
+        _FakeModel(),
+        ep.PIN_MODEL,
+        ep.PIN_REVISION,
+    )
     pipe.embedding_dim, pipe.batch_size, pipe.max_seq_length = DIM, 1, 2048
     pipe._issued, pipe._issued_lock = OrderedDict(), threading.Lock()
     monkeypatch.setattr(ep, "_shared", pipe)
@@ -54,6 +60,7 @@ def implicit_calls(monkeypatch):
     def trap(self, input):
         calls.append(len(input))
         raise RuntimeError("TEST-TRAP: Chroma default embedding called")
+
     monkeypatch.setattr(efs.DefaultEmbeddingFunction, "__call__", trap)
     monkeypatch.setattr(efs.ONNXMiniLM_L6_V2, "__call__", trap)
     return calls
@@ -61,9 +68,13 @@ def implicit_calls(monkeypatch):
 
 @pytest.fixture
 def indexer(tmp_path, pinned):
-    idx = VectorIndexer(persist_directory=str(tmp_path / "chroma"), collection_name="t1a_docs")
+    idx = VectorIndexer(
+        persist_directory=str(tmp_path / "chroma"), collection_name="t1a_docs"
+    )
     v = pinned.encode(["before"], prompt_name=ep.DOCUMENT)[0].tolist()
-    idx.index_chunks([{"id": "row", "text": "before", "file_path": "/t", "chunk_index": 0}], [v])
+    idx.index_chunks(
+        [{"id": "row", "text": "before", "file_path": "/t", "chunk_index": 0}], [v]
+    )
     return idx
 
 
@@ -76,12 +87,16 @@ def test_document_only_update_is_reembedded_by_the_pin(indexer, pinned, implicit
     assert implicit_calls == []
 
 
-@pytest.mark.parametrize("call", [
-    lambda c: c.update(ids=["row"], documents=["raw after"]),
-    lambda c: c.add(ids=["new"], documents=["raw new"]),
-    lambda c: c.upsert(ids=["up"], documents=["raw up"]),
-    lambda c: c.query(query_texts=["raw query"], n_results=1),
-], ids=["update", "add", "upsert", "query_texts"])
+@pytest.mark.parametrize(
+    "call",
+    [
+        lambda c: c.update(ids=["row"], documents=["raw after"]),
+        lambda c: c.add(ids=["new"], documents=["raw new"]),
+        lambda c: c.upsert(ids=["up"], documents=["raw up"]),
+        lambda c: c.query(query_texts=["raw query"], n_results=1),
+    ],
+    ids=["update", "add", "upsert", "query_texts"],
+)
 def test_raw_collection_never_embeds_implicitly(indexer, implicit_calls, call):
     with pytest.raises(ep.EmbeddingProvenanceError):
         call(indexer.collection)
@@ -95,14 +110,18 @@ def test_reopened_default_collection_also_refuses(tmp_path, pinned, implicit_cal
     from chromadb.config import Settings
 
     path = str(tmp_path / "legacy")
-    chromadb.PersistentClient(path=path, settings=Settings(anonymized_telemetry=False)).create_collection("t1a_old")
+    chromadb.PersistentClient(
+        path=path, settings=Settings(anonymized_telemetry=False)
+    ).create_collection("t1a_old")
     idx = VectorIndexer(persist_directory=path, collection_name="t1a_old")
     with pytest.raises(ep.EmbeddingProvenanceError):
         idx.collection.add(ids=["x"], documents=["raw"])
     assert implicit_calls == []
 
 
-def test_document_update_without_a_loaded_embedder_is_refused(indexer, monkeypatch, implicit_calls):
+def test_document_update_without_a_loaded_embedder_is_refused(
+    indexer, monkeypatch, implicit_calls
+):
     monkeypatch.setattr(ep, "_shared", None)
     with pytest.raises(ep.EmbeddingProvenanceError):
         indexer.update_chunks(["row"], documents=["after"])

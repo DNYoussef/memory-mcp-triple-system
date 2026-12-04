@@ -217,7 +217,10 @@ def test_bayesian_inference_filters_unknown_evidence_and_coerces_bools():
         {"query": "GuardSpine", "evidence": {"not_a_node": True, "igor": True}}, tool
     )
     assert result["isError"] is False, result["content"][0]["text"]
-    _, kwargs = tool.nexus_processor.probabilistic_query_engine.query_conditional.call_args
+    (
+        _,
+        kwargs,
+    ) = tool.nexus_processor.probabilistic_query_engine.query_conditional.call_args
     assert kwargs["evidence"] == {"igor": "true"}
     assert '"ignored_evidence": ["not_a_node"]' in result["content"][0]["text"]
 
@@ -229,6 +232,9 @@ def test_bayesian_inference_keeps_valid_string_evidence():
         {"query": "GuardSpine", "evidence": {"igor": "false"}}, tool
     )
     assert result["isError"] is False
-    _, kwargs = tool.nexus_processor.probabilistic_query_engine.query_conditional.call_args
+    (
+        _,
+        kwargs,
+    ) = tool.nexus_processor.probabilistic_query_engine.query_conditional.call_args
     assert kwargs["evidence"] == {"igor": "false"}
     assert "ignored_evidence" not in result["content"][0]["text"]

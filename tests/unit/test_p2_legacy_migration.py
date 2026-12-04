@@ -15,15 +15,37 @@ from chromadb.config import Settings
 
 from src.indexing.vector_indexer import VectorIndexer
 from src.stores import durable_ack, idem_v2
-from tests.unit.test_1c_r2 import Embedder, env, make  # noqa: F401  (env and make are fixtures)
+from tests.unit.test_1c_r2 import (
+    Embedder,
+    env,  # noqa: F401  (fixture)
+    make,  # noqa: F401  (fixture)
+)
 
 LEGACY = {
     "ids": ["legacy-a", "legacy-b", "legacy-c"],
     "documents": ["first legacy note", "second legacy note", "third legacy note"],
     "metadatas": [
-        {"project": "alpha", "stage": "active", "access_count": 3, "decay_score": 1.0, "is_fact": True},
-        {"project": "beta", "stage": "demoted", "access_count": 0, "decay_score": 0.5, "is_fact": False},
-        {"project": "alpha", "stage": "active", "access_count": 1, "decay_score": 1, "file_path": "/m.md"},
+        {
+            "project": "alpha",
+            "stage": "active",
+            "access_count": 3,
+            "decay_score": 1.0,
+            "is_fact": True,
+        },
+        {
+            "project": "beta",
+            "stage": "demoted",
+            "access_count": 0,
+            "decay_score": 0.5,
+            "is_fact": False,
+        },
+        {
+            "project": "alpha",
+            "stage": "active",
+            "access_count": 1,
+            "decay_score": 1,
+            "file_path": "/m.md",
+        },
     ],
     "embeddings": [[0.6, 0.8, 0.0], [0.0, 0.6, 0.8], [0.8, 0.0, 0.6]],
 }
@@ -33,7 +55,12 @@ def legacy_store(env):
     index = VectorIndexer(str(env / "chroma"))
     index.collection.add(**LEGACY)
     other = index.client.create_collection("test_other")
-    other.add(ids=["t1"], documents=["test row"], metadatas=[{"k": 1}], embeddings=[[1.0, 0.0, 0.0]])
+    other.add(
+        ids=["t1"],
+        documents=["test row"],
+        metadatas=[{"k": 1}],
+        embeddings=[[1.0, 0.0, 0.0]],
+    )
     return index
 
 
@@ -48,41 +75,71 @@ def on_disk(env):
         system.stop()
     del system
     gc.collect()
-    return chromadb.PersistentClient(path=ident, settings=Settings(anonymized_telemetry=False))
+    return chromadb.PersistentClient(
+        path=ident, settings=Settings(anonymized_telemetry=False)
+    )
 
 
 def typed(col, ids):
     got = col.get(ids=ids, include=["documents", "metadatas"])
-    return {i: durable_ack.digest([d, m]) for i, d, m in zip(got["ids"], got["documents"], got["metadatas"])}
+    return {
+        i: durable_ack.digest([d, m])
+        for i, d, m in zip(got["ids"], got["documents"], got["metadatas"])
+    }
 
 
 def test_legacy_store_migrates_through_the_production_path(make, env):
     index = legacy_store(env)
     before = typed(index.collection, LEGACY["ids"])
-    other_before = on_disk(env).get_collection("test_other").get(include=["documents", "metadatas", "embeddings"])
+    other_before = (
+        on_disk(env)
+        .get_collection("test_other")
+        .get(include=["documents", "metadatas", "embeddings"])
+    )
     svc = make()
     new = Embedder("unit-fixture-2", width=5, value=0.25)
     reply = svc._idem_migrate("g2", new)
-    assert reply["success"] and reply["rows"] == 3 and reply["collection"] == "memory_chunks_g2", reply
+    assert (
+        reply["success"]
+        and reply["rows"] == 3
+        and reply["collection"] == "memory_chunks_g2"
+    ), reply
 
     client = on_disk(env)
     g2 = client.get_collection("memory_chunks_g2")
-    assert typed(g2, LEGACY["ids"]) == before  # ids, documents, typed metadata unchanged
+    assert (
+        typed(g2, LEGACY["ids"]) == before
+    )  # ids, documents, typed metadata unchanged
     got = g2.get(ids=LEGACY["ids"], include=["embeddings"])
     assert all(len(v) == 5 for v in got["embeddings"])
-    assert g2.metadata["generation"] == "g2" and g2.metadata["embedding_model"] == "unit-fixture-2"
+    assert (
+        g2.metadata["generation"] == "g2"
+        and g2.metadata["embedding_model"] == "unit-fixture-2"
+    )
     # the legacy collection and every other collection are left exactly as they were
     assert typed(client.get_collection("memory_chunks"), LEGACY["ids"]) == before
-    old = client.get_collection("memory_chunks").get(ids=LEGACY["ids"], include=["embeddings"])
+    old = client.get_collection("memory_chunks").get(
+        ids=LEGACY["ids"], include=["embeddings"]
+    )
     flat = [float(x) for v in old["embeddings"] for x in v]
     assert flat == pytest.approx([x for v in LEGACY["embeddings"] for x in v], abs=1e-6)
-    other_after = client.get_collection("test_other").get(include=["documents", "metadatas", "embeddings"])
-    assert other_after["ids"] == other_before["ids"] and other_after["metadatas"] == other_before["metadatas"]
+    other_after = client.get_collection("test_other").get(
+        include=["documents", "metadatas", "embeddings"]
+    )
+    assert (
+        other_after["ids"] == other_before["ids"]
+        and other_after["metadatas"] == other_before["metadatas"]
+    )
     # published: the manifest names g2; the legacy source is kept as g1's rollback record
     manifest = json.loads((env / "active-generation.json").read_bytes())
-    assert manifest["generation"] == "g2" and manifest["collection"] == "memory_chunks_g2"
+    assert (
+        manifest["generation"] == "g2" and manifest["collection"] == "memory_chunks_g2"
+    )
     rollback = json.loads((env / "generations" / "g1" / "rollback.json").read_bytes())
-    assert rollback["collection"] == "memory_chunks" and rollback["spec"]["model_id"] == "undeclared"
+    assert (
+        rollback["collection"] == "memory_chunks"
+        and rollback["spec"]["model_id"] == "undeclared"
+    )
     assert rollback["spec"]["dimension"] == 3
     # a fresh standalone indexer reads the migrated generation
     assert VectorIndexer(str(env / "chroma")).collection_name == "memory_chunks_g2"

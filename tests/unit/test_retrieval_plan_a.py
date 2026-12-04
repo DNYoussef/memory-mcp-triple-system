@@ -24,7 +24,9 @@ class StubNER:
     def __init__(self, *names):
         self.names = names
 
-    def extract_entities(self, text, strict=False):  # the deployed query path asks for strict=True
+    def extract_entities(
+        self, text, strict=False
+    ):  # the deployed query path asks for strict=True
         return [
             {"text": n, "type": "ORG", "start": 0, "end": len(n)}
             for n in self.names
@@ -228,7 +230,9 @@ def test_t1d_handler_lists_real_seeds(tmp_path):
     from src.mcp.request_router import handle_hipporag_retrieve
 
     gs = _graph(tmp_path, [("chunk_one", ["auditor"])])
-    tool = SimpleNamespace(hipporag_service=HippoRagService(gs, StubNER("ANALYSIS")), graph_service=gs)
+    tool = SimpleNamespace(
+        hipporag_service=HippoRagService(gs, StubNER("ANALYSIS")), graph_service=gs
+    )
     out = handle_hipporag_retrieve({"query": "ANALYSIS of the auditor"}, tool)
     text = "".join(c["text"] for c in out["content"])
     assert "Seeds: auditor" in text
@@ -261,6 +265,13 @@ def test_t1f_rare_seed_outweighs_hub(tmp_path):
 def test_node_id_query_without_ner_falls_back_to_token_match(tmp_path):
     """NER finds nothing and the query is a node id (oracle gate F queries "entity:a"): the deployed keyword
     fallback seeds PPR from it, so the multi-hop read is not empty."""
-    gs = _graph(tmp_path, [("c1", ["entity:a"]), ("c2", ["entity:a", "entity:b"])], {"entity:a": "a", "entity:b": "b"})
+    gs = _graph(
+        tmp_path,
+        [("c1", ["entity:a"]), ("c2", ["entity:a", "entity:b"])],
+        {"entity:a": "a", "entity:b": "b"},
+    )
     h = HippoRagService(gs, StubNER())
-    assert set(_ids(h.retrieve_multi_hop("entity:a", max_hops=1, top_k=100))) == {"c1", "c2"}
+    assert set(_ids(h.retrieve_multi_hop("entity:a", max_hops=1, top_k=100))) == {
+        "c1",
+        "c2",
+    }

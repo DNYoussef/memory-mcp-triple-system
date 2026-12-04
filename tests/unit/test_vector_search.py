@@ -66,7 +66,9 @@ class TestVectorSearchTool:
 
         with patch("src.mcp.tools.vector_search.get_embedder") as shared:
             _ = tool.embedder
-            shared.assert_called_once_with(tool.config)  # 1A: the shared pinned embedder, given the config
+            shared.assert_called_once_with(
+                tool.config
+            )  # 1A: the shared pinned embedder, given the config
 
     def test_lazy_loading_indexer(self, tool):
         """Test indexer is lazy loaded."""

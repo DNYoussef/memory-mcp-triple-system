@@ -6,12 +6,22 @@ A fixture embedder stands in for the model; nothing is loaded.
 import pytest
 
 from src.stores import idem_v2
-from tests.unit.test_1c_r2 import Embedder, env, make  # noqa: F401  (env and make are fixtures)
+from tests.unit.test_1c_r2 import (
+    Embedder,
+    env,  # noqa: F401  (fixture)
+    make,  # noqa: F401  (fixture)
+)
 from tests.unit.test_p2_legacy_migration import legacy_store
 
 
 # lifecycle-v2/pending.json never reaches legacy_manifest: the lifecycle manager refuses an unreplayable journal first
-@pytest.mark.parametrize("rel", ["ingestion-v2/" + "0" * 64 + ".complete.json", "lifecycle-v2/" + "0" * 16 + ".json"])
+@pytest.mark.parametrize(
+    "rel",
+    [
+        "ingestion-v2/" + "0" * 64 + ".complete.json",
+        "lifecycle-v2/" + "0" * 16 + ".json",
+    ],
+)
 def test_legacy_migration_is_refused_when_v2_files_exist(make, env, rel):
     legacy_store(env)
     path = env / rel

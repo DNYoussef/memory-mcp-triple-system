@@ -262,7 +262,9 @@ def test_t4d_private_tags_redacted_in_any_case(tmp_path):
 
 def _router_tool(seen):
     class Ingest:
-        def ingest(self, text, metadata, source, **kw):  # the deployed router also passes generated=
+        def ingest(
+            self, text, metadata, source, **kw
+        ):  # the deployed router also passes generated=
             seen.append(metadata)
             return {"success": True, "chunk_ids": ["c1"], "warnings": []}
 
@@ -299,9 +301,18 @@ def test_t10_combined_decision_store_passes_beliefs_through():
     from src.mcp.request_router import handle_memory_store
 
     belief = {"claim": "x causes y", "confidence": 0.7}
-    meta = {"who": "me", "when": "now", "project": "p", "why": "chose X", "type": "decision", "beliefs": [belief]}
+    meta = {
+        "who": "me",
+        "when": "now",
+        "project": "p",
+        "why": "chose X",
+        "type": "decision",
+        "beliefs": [belief],
+    }
     seen = []
-    out = handle_memory_store(_store_payload(STORE_TOOLS[0], meta)["tool_input"], _router_tool(seen))
+    out = handle_memory_store(
+        _store_payload(STORE_TOOLS[0], meta)["tool_input"], _router_tool(seen)
+    )
     assert out["content"][0]["text"].startswith("Stored memory: ")
     assert seen[0]["beliefs"] == [belief]
 
@@ -312,8 +323,19 @@ def test_t10_combined_store_records_lane_b_belief(tmp_path, monkeypatch):
     from src.mcp.request_router import handle_memory_store
     from tests.unit.v2_store import v2_service
 
-    belief = {"key": "t10.x.causes_y", "claim": "x causes y", "value": True, "source_type": "inferred"}
-    meta = {"who": "me", "project": "p", "why": "chose X", "type": "decision", "beliefs": [belief]}
+    belief = {
+        "key": "t10.x.causes_y",
+        "claim": "x causes y",
+        "value": True,
+        "source_type": "inferred",
+    }
+    meta = {
+        "who": "me",
+        "project": "p",
+        "why": "chose X",
+        "type": "decision",
+        "beliefs": [belief],
+    }
     service = v2_service(tmp_path, monkeypatch)
     tool = SimpleNamespace(config={}, _ingestion_service=service)
     out = handle_memory_store(_store_payload(STORE_TOOLS[0], meta)["tool_input"], tool)

@@ -14,7 +14,13 @@ from src.mcp.request_router import handle_memory_store
 from src.stores.kv_store import KVStore
 from tests.unit.v2_store import v2_service
 
-META = {"who": "me", "when": "2026-12-03T00:00:00Z", "project": "p", "why": "chose X", "type": "decision"}
+META = {
+    "who": "me",
+    "when": "2026-12-03T00:00:00Z",
+    "project": "p",
+    "why": "chose X",
+    "type": "decision",
+}
 
 
 @pytest.fixture
@@ -38,8 +44,14 @@ def test_decision_store_is_captured_with_why(tool):
     out, text = _store(tool)
     assert not out["isError"] and text.startswith("Stored memory: ")
     (row,) = _decisions(tool)
-    assert row["why"] == "chose X" and row["project"] == "p" and row["tool_name"] == "memory_store"
-    assert f"Chunks: {row['session_id']}" in text  # the row points at the note it came from
+    assert (
+        row["why"] == "chose X"
+        and row["project"] == "p"
+        and row["tool_name"] == "memory_store"
+    )
+    assert (
+        f"Chunks: {row['session_id']}" in text
+    )  # the row points at the note it came from
     assert text.count("\nDecision: captured") == 1
 
 
@@ -49,7 +61,9 @@ def test_type_value_is_case_insensitive(tool, kind):
     assert len(_decisions(tool)) == 1
 
 
-@pytest.mark.parametrize("meta", [{"type": "note"}, {"type": ""}, {"type": ["decision"]}])
+@pytest.mark.parametrize(
+    "meta", [{"type": "note"}, {"type": ""}, {"type": ["decision"]}]
+)
 def test_other_notes_are_not_captured(tool, meta):
     out, text = _store(tool, **meta)
     assert not out["isError"] and "Decision" not in text
@@ -86,15 +100,25 @@ def test_failed_store_captures_nothing(tool):
 
 def test_secrets_and_private_spans_are_redacted(tool):
     secret = "sk-abcdefghijklmnopqrstuvwx"
-    _store(tool, text=f"use token={secret} and <private>p1</private> then go", why=f"token={secret} <PRIVATE>p2</PRIVATE>")
+    _store(
+        tool,
+        text=f"use token={secret} and <private>p1</private> then go",
+        why=f"token={secret} <PRIVATE>p2</PRIVATE>",
+    )
     (row,) = _decisions(tool)
     for field in ("why", "content"):
-        assert secret not in row[field] and "p1" not in row[field] and "p2" not in row[field]
+        assert (
+            secret not in row[field]
+            and "p1" not in row[field]
+            and "p2" not in row[field]
+        )
         assert "[REDACTED]" in row[field]
 
 
 def test_autofilled_why_is_not_the_decisions_why(tool):
-    out = handle_memory_store({"text": "decide", "metadata": {"project": "p", "type": "decision"}}, tool)
+    out = handle_memory_store(
+        {"text": "decide", "metadata": {"project": "p", "type": "decision"}}, tool
+    )
     assert "Auto-filled: who, when, why" in out["content"][0]["text"]
     (row,) = _decisions(tool)
     assert row["why"] == "observation"
@@ -102,21 +126,37 @@ def test_autofilled_why_is_not_the_decisions_why(tool):
 
 def test_capture_failure_is_reported_and_a_repeat_repairs_it(tool):
     real = tool.kv_store.add_observation
+
     def broken(obs):
         raise sqlite3.OperationalError("disk I/O error")
 
     tool.kv_store.add_observation = broken
     out, text = _store(tool)
-    assert not out["isError"] and text.startswith("Stored memory: ")  # the note is stored either way
-    assert "\nDecision capture failed (OperationalError); repeat this call to retry" in text
+    assert not out["isError"] and text.startswith(
+        "Stored memory: "
+    )  # the note is stored either way
+    assert (
+        "\nDecision capture failed (OperationalError); repeat this call to retry"
+        in text
+    )
     assert _decisions(tool) == []
     tool.kv_store.add_observation = real
     out, text = _store(tool)
     # Keel r4 F9: a repair must not say that nothing changed
-    assert "\nStatus: note already stored and verified\n" in text and "nothing changed" not in text
-    assert text.count("\nDecision: captured (the observation was missing and is written now)") == 1
+    assert (
+        "\nStatus: note already stored and verified\n" in text
+        and "nothing changed" not in text
+    )
+    assert (
+        text.count(
+            "\nDecision: captured (the observation was missing and is written now)"
+        )
+        == 1
+    )
     assert len(_decisions(tool)) == 1
-    out, text = _store(tool)  # and the repeat after the repair is an ordinary repeat again
+    out, text = _store(
+        tool
+    )  # and the repeat after the repair is an ordinary repeat again
     assert "nothing changed" in text and "Decision" not in text
 
 
@@ -136,25 +176,39 @@ def test_every_persisted_field_is_redacted(tool):
     import json
 
     canary = "sk-abcdefghijklmnopqrstuvwx"
-    meta = {**META, "project": "proj <private>pp1</private>", "why": {"password": "hunter2canary", "note": "kept"}}
-    out = handle_memory_store({"text": "plain decision text", "metadata": meta, f"api_key={canary}": 1}, tool)
+    meta = {
+        **META,
+        "project": "proj <private>pp1</private>",
+        "why": {"password": "hunter2canary", "note": "kept"},
+    }
+    out = handle_memory_store(
+        {"text": "plain decision text", "metadata": meta, f"api_key={canary}": 1}, tool
+    )
     assert not out["isError"] and "\nDecision: captured" in out["content"][0]["text"]
     (row,) = tool.kv_store.get_observations()
     blob = json.dumps(row)
     for leak in ("pp1", "hunter2canary", canary):
         assert leak not in blob
-    assert "kept" in row["why"] and "[REDACTED]" in row["why"] and "[REDACTED]" in row["project"]
+    assert (
+        "kept" in row["why"]
+        and "[REDACTED]" in row["why"]
+        and "[REDACTED]" in row["project"]
+    )
 
 
 def test_add_observation_inserts_once_and_says_which(tmp_path):
     from src.models.observation_types import Observation
 
     kv = KVStore(str(tmp_path / "o.db"))
-    first = Observation(observation_id="decision:n1", session_id="n1", content="first").to_dict()
+    first = Observation(
+        observation_id="decision:n1", session_id="n1", content="first"
+    ).to_dict()
     second = {**first, "content": "second"}
     assert kv.add_observation(first) is True and kv.add_observation(second) is False
     assert [r["content"] for r in kv.get_observations()] == ["first"]
-    assert kv.store_observation(second)  # store_observation still replaces, as its other caller expects
+    assert kv.store_observation(
+        second
+    )  # store_observation still replaces, as its other caller expects
     assert [r["content"] for r in kv.get_observations()] == ["second"]
     kv.close()
 
@@ -165,7 +219,9 @@ def test_repeat_never_claims_a_write_it_did_not_make(tool):
     _store(tool)
     (first,) = _decisions(tool)
     real = tool.kv_store.get_observations
-    tool.kv_store.get_observations = lambda **kw: []  # how KVStore reports a failed read
+    tool.kv_store.get_observations = (
+        lambda **kw: []
+    )  # how KVStore reports a failed read
     out, text = _store(tool)
     tool.kv_store.get_observations = real
     assert "nothing changed" in text and "Decision" not in text
@@ -177,7 +233,9 @@ def test_long_project_labels_keep_their_whole_text(tool):
     a, b = "p" * 250 + "-one", "p" * 250 + "-two"
     _store(tool, project=a)
     _store(tool, text="another decision entirely", project=[b, "short"])
-    find = lambda p: tool.kv_store.get_observations(project=p, obs_type="decision")  # noqa: E731
+    find = lambda p: tool.kv_store.get_observations(  # noqa: E731
+        project=p, obs_type="decision"
+    )
     (one,), (two,) = find(a), find(b)
     assert one != two and find("short") == [two] and find("p" * 200) == []
 
@@ -189,12 +247,27 @@ def test_projects_that_are_not_a_list_match_nothing_and_break_nothing(tmp_path):
     kv = KVStore(str(tmp_path / "o.db"))
     odd = {"scalar": "beta", "encoded": '["beta"]', "object": {"beta": 1}, "number": 7}
     for name, value in odd.items():
-        row = Observation(observation_id=name, session_id="s", project="x", metadata={"projects": value})
+        row = Observation(
+            observation_id=name,
+            session_id="s",
+            project="x",
+            metadata={"projects": value},
+        )
         kv.store_observation(row.to_dict())
-    good = Observation(observation_id="good", session_id="s", project="x", metadata={"projects": ["beta", 7]})
+    good = Observation(
+        observation_id="good",
+        session_id="s",
+        project="x",
+        metadata={"projects": ["beta", 7]},
+    )
     kv.store_observation(good.to_dict())
-    assert [r["observation_id"] for r in kv.get_observations(project="beta")] == ["good"]
-    assert len(kv.get_observations(project="x")) == 5 and kv.get_observations(project="7") == []
+    assert [r["observation_id"] for r in kv.get_observations(project="beta")] == [
+        "good"
+    ]
+    assert (
+        len(kv.get_observations(project="x")) == 5
+        and kv.get_observations(project="7") == []
+    )
     kv.close()
 
 
@@ -203,14 +276,25 @@ def test_project_filter_survives_rows_with_bad_metadata(tmp_path):
     from src.models.observation_types import Observation
 
     kv = KVStore(str(tmp_path / "o.db"))
-    kv.store_observation(Observation(observation_id="bad", session_id="s", project="beta").to_dict())
     kv.store_observation(
-        Observation(observation_id="good", session_id="s", project="beta", metadata={"projects": ["beta", "gamma"]}).to_dict()
+        Observation(observation_id="bad", session_id="s", project="beta").to_dict()
+    )
+    kv.store_observation(
+        Observation(
+            observation_id="good",
+            session_id="s",
+            project="beta",
+            metadata={"projects": ["beta", "gamma"]},
+        ).to_dict()
     )
     with kv._transaction() as cursor:
-        cursor.execute("UPDATE observations SET metadata = 'not json' WHERE observation_id = 'bad'")
+        cursor.execute(
+            "UPDATE observations SET metadata = 'not json' WHERE observation_id = 'bad'"
+        )
     # the bad row is not in gamma, so it is never decoded; without the json_valid guard the whole query fails
-    assert [r["observation_id"] for r in kv.get_observations(project="gamma")] == ["good"]
+    assert [r["observation_id"] for r in kv.get_observations(project="gamma")] == [
+        "good"
+    ]
     kv.close()
 
 
@@ -218,9 +302,14 @@ def test_multi_project_decision_is_found_under_each_project(tool):
     """Keel r4 F8: one row, found under each of its projects by exact membership; a comma is not a separator."""
     _store(tool, project=["beta", "gamma"])
     _store(tool, text="another decision entirely", project="alpha,beta")
-    find = lambda p: tool.kv_store.get_observations(project=p, obs_type="decision")  # noqa: E731
+    find = lambda p: tool.kv_store.get_observations(  # noqa: E731
+        project=p, obs_type="decision"
+    )
     (multi,) = find("gamma")
-    assert find("beta") == [multi] and multi["metadata"]["projects"] == ["beta", "gamma"]
+    assert find("beta") == [multi] and multi["metadata"]["projects"] == [
+        "beta",
+        "gamma",
+    ]
     (literal,) = find("alpha,beta")
     assert literal != multi and find("alpha") == [] and find("beta,gamma") == []
     assert len(_decisions(tool)) == 2
@@ -233,7 +322,12 @@ def test_no_kv_store_is_reported_not_raised(tool):
 
 
 def test_decision_line_comes_before_the_belief_lines(tool):
-    belief = {"key": "t.x.causes_y", "claim": "x causes y", "value": True, "source_type": "inferred"}
+    belief = {
+        "key": "t.x.causes_y",
+        "claim": "x causes y",
+        "value": True,
+        "source_type": "inferred",
+    }
     out, text = _store(tool, beliefs=[belief])
     assert text.index("\nDecision: captured") < text.index("\nBeliefs: recorded 1")
     assert out["beliefs_recorded"] == 1
@@ -242,10 +336,17 @@ def test_decision_line_comes_before_the_belief_lines(tool):
 def test_insert_that_leaves_no_row_is_a_failure(tool):
     tool.kv_store.add_observation = lambda obs: True
     out, text = _store(tool)
-    assert not out["isError"] and "\nDecision capture failed (RuntimeError); repeat this call to retry" in text
+    assert (
+        not out["isError"]
+        and "\nDecision capture failed (RuntimeError); repeat this call to retry"
+        in text
+    )
 
 
-@pytest.mark.parametrize("item, label", [({"a": 1}, '{"a":1}'), (["beta"], '["beta"]'), ({}, "{}"), ([], "[]")])
+@pytest.mark.parametrize(
+    "item, label",
+    [({"a": 1}, '{"a":1}'), (["beta"], '["beta"]'), ({}, "{}"), ([], "[]")],
+)
 def test_nested_items_are_not_project_labels(tmp_path, item, label):
     """Keel r6 F10: SQLite shows a nested list or object as JSON text, so only a text item counts as a label.
     A label that merely looks like JSON is still a label."""
@@ -253,7 +354,12 @@ def test_nested_items_are_not_project_labels(tmp_path, item, label):
 
     kv = KVStore(str(tmp_path / "o.db"))
     for name, projects in (("good", [label]), ("bad", [item])):
-        row = Observation(observation_id=name, session_id="s", project="other", metadata={"projects": projects})
+        row = Observation(
+            observation_id=name,
+            session_id="s",
+            project="other",
+            metadata={"projects": projects},
+        )
         assert kv.add_observation(row.to_dict())
     assert [r["observation_id"] for r in kv.get_observations(project=label)] == ["good"]
     kv.close()
@@ -281,13 +387,20 @@ def test_repair_whose_readback_fails_does_not_say_nothing_changed(tool):
     tool.kv_store.add_observation = broken
     _store(tool)
     tool.kv_store.add_observation = real_add
-    tool.kv_store.get_observations = lambda **kw: []  # how KVStore reports a failed read
+    tool.kv_store.get_observations = (
+        lambda **kw: []
+    )  # how KVStore reports a failed read
     out, text = _store(tool)
     tool.kv_store.get_observations = real_get
     assert len(_decisions(tool)) == 1 and not out["isError"]
-    assert "\nStatus: note already stored and verified\n" in text and "nothing changed" not in text
+    assert (
+        "\nStatus: note already stored and verified\n" in text
+        and "nothing changed" not in text
+    )
     assert "\nDecision capture failed (RuntimeError); repeat this call to retry" in text
-    out, text = _store(tool)  # the retry the reply asks for finds the row and is an ordinary repeat
+    out, text = _store(
+        tool
+    )  # the retry the reply asks for finds the row and is an ordinary repeat
     assert "nothing changed" in text and "Decision" not in text
 
 
@@ -299,16 +412,29 @@ def test_repeat_whose_insert_fails_is_scoped_to_the_note(tool):
 
     tool.kv_store.add_observation = broken
     out, text = _store(tool)
-    assert "\nStatus: note already stored and verified\n" in text and "nothing changed" not in text
-    assert "\nDecision capture failed (OperationalError); repeat this call to retry" in text
+    assert (
+        "\nStatus: note already stored and verified\n" in text
+        and "nothing changed" not in text
+    )
+    assert (
+        "\nDecision capture failed (OperationalError); repeat this call to retry"
+        in text
+    )
 
 
 @pytest.mark.parametrize("kind", ["decision", "note"])
-def test_repeat_that_records_a_belief_does_not_say_nothing_changed(tool, monkeypatch, kind):
+def test_repeat_that_records_a_belief_does_not_say_nothing_changed(
+    tool, monkeypatch, kind
+):
     """Keel r7 F12: the first call stored the note and failed its belief; the repeat writes the belief."""
     from src.belief_web.belief_store import BeliefStore
 
-    belief = {"key": "t.x.causes_y", "claim": "x causes y", "value": True, "source_type": "inferred"}
+    belief = {
+        "key": "t.x.causes_y",
+        "claim": "x causes y",
+        "value": True,
+        "source_type": "inferred",
+    }
     real = BeliefStore._insert_assertion
 
     def broken(*args, **kwargs):
@@ -316,19 +442,38 @@ def test_repeat_that_records_a_belief_does_not_say_nothing_changed(tool, monkeyp
 
     monkeypatch.setattr(BeliefStore, "_insert_assertion", broken)
     out, text = _store(tool, type=kind, beliefs=[belief])
-    assert not out["isError"] and out["beliefs_recorded"] == 0 and "\nBelief errors: " in text
+    assert (
+        not out["isError"]
+        and out["beliefs_recorded"] == 0
+        and "\nBelief errors: " in text
+    )
     monkeypatch.setattr(BeliefStore, "_insert_assertion", real)
     out, text = _store(tool, type=kind, beliefs=[belief])
     assert out["beliefs_recorded"] == 1 and "\nBeliefs: recorded 1" in text
-    assert "\nStatus: note already stored and verified\n" in text and "nothing changed" not in text
-    out, text = _store(tool, type=kind, beliefs=[belief])  # now everything is in: an ordinary repeat
-    assert "\nStatus: already stored (verified, nothing changed)\n" in text and "(1 already recorded)" in text
+    assert (
+        "\nStatus: note already stored and verified\n" in text
+        and "nothing changed" not in text
+    )
+    out, text = _store(
+        tool, type=kind, beliefs=[belief]
+    )  # now everything is in: an ordinary repeat
+    assert (
+        "\nStatus: already stored (verified, nothing changed)\n" in text
+        and "(1 already recorded)" in text
+    )
 
 
-def test_repeat_whose_belief_fails_again_does_not_say_nothing_changed(tool, monkeypatch):
+def test_repeat_whose_belief_fails_again_does_not_say_nothing_changed(
+    tool, monkeypatch
+):
     from src.belief_web.belief_store import BeliefStore
 
-    belief = {"key": "t.x.causes_y", "claim": "x causes y", "value": True, "source_type": "inferred"}
+    belief = {
+        "key": "t.x.causes_y",
+        "claim": "x causes y",
+        "value": True,
+        "source_type": "inferred",
+    }
 
     def broken(*args, **kwargs):
         raise sqlite3.OperationalError("disk I/O error")
@@ -336,5 +481,12 @@ def test_repeat_whose_belief_fails_again_does_not_say_nothing_changed(tool, monk
     monkeypatch.setattr(BeliefStore, "_insert_assertion", broken)
     _store(tool, type="note", beliefs=[belief])  # the note is stored, its belief is not
     out, text = _store(tool, type="note", beliefs=[belief])
-    assert not out["isError"] and out["beliefs_recorded"] == 0 and "\nBelief errors: " in text
-    assert "\nStatus: note already stored and verified\n" in text and "nothing changed" not in text
+    assert (
+        not out["isError"]
+        and out["beliefs_recorded"] == 0
+        and "\nBelief errors: " in text
+    )
+    assert (
+        "\nStatus: note already stored and verified\n" in text
+        and "nothing changed" not in text
+    )

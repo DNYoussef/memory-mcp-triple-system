@@ -20,10 +20,12 @@ from src.services.hipporag_service import HippoRagService
 
 # ------------------------------------------------------------------ F1: the lazily built HTTP Bayesian network
 
+
 @pytest.mark.parametrize("swap", [False, True])
 def test_lazy_http_network_cannot_publish_premerge_graph(tmp_path, monkeypatch, swap):
     """The first get_nexus_processor builds its network from the old graph; consolidation saves while the processor
-    is not yet published (so it has nothing to refresh); the published network must still be the merged graph's."""
+    is not yet published (so it has nothing to refresh); the published network must still be the merged graph's.
+    """
     svc = GraphService(str(tmp_path))
     for n in ("acme_corp", "acme_corps"):
         svc.add_entity_node(n, "ORG")
@@ -49,6 +51,7 @@ def test_lazy_http_network_cannot_publish_premerge_graph(tmp_path, monkeypatch, 
 
         def set_network(self, network):
             self.network = network
+
     monkeypatch.setattr(h, "_nexus_processor", None)
     monkeypatch.setattr(h, "get_graph_service", lambda: svc)
     monkeypatch.setattr(h, "get_graph_query_engine", lambda: GraphQueryEngine(svc))
@@ -64,6 +67,7 @@ def test_lazy_http_network_cannot_publish_premerge_graph(tmp_path, monkeypatch, 
             seen["processor"] = h.get_nexus_processor()
         except Exception as exc:
             seen["error"] = repr(exc)
+
     thread = threading.Thread(target=initialize)
     thread.start()
     try:
@@ -76,11 +80,15 @@ def test_lazy_http_network_cannot_publish_premerge_graph(tmp_path, monkeypatch, 
         thread.join(10)
     assert not thread.is_alive() and "error" not in seen
     network = seen["processor"].probabilistic_query_engine.network
-    print("HTTP_LAZY_NETWORK " + json.dumps(dict(swap=swap, stale_nodes=sorted(network - set(svc.graph)))))
+    print(
+        "HTTP_LAZY_NETWORK "
+        + json.dumps(dict(swap=swap, stale_nodes=sorted(network - set(svc.graph))))
+    )
     assert network == set(svc.graph), "LAZY_HTTP_NETWORK_PUBLISHED_ABSORBED_ENTITY"
 
 
 # ------------------------------------------------------------------ F2: one graph per HippoRagService request
+
 
 def _rag(path):
     svc = GraphService(str(path))
@@ -106,26 +114,37 @@ def test_compound_retrieval_uses_one_generation(tmp_path, monkeypatch, method, s
 
     def score_after_publication(*args, **kwargs):
         if swap:
-            assert svc.consolidate_entities(EntityConsolidator(.85))["saved"]
+            assert svc.consolidate_entities(EntityConsolidator(0.85))["saved"]
         return real(*args, **kwargs)
-    monkeypatch.setattr(rag.graph_query_engine, "personalized_pagerank", score_after_publication)
+
+    monkeypatch.setattr(
+        rag.graph_query_engine, "personalized_pagerank", score_after_publication
+    )
     observed = getattr(rag, method)("acme_corps")
-    assert any(r.chunk_id == "legacy_memory" for r in observed), "COMPOUND_QUERY_LOST_ITS_SEED_AT_SWAP"
+    assert any(
+        r.chunk_id == "legacy_memory" for r in observed
+    ), "COMPOUND_QUERY_LOST_ITS_SEED_AT_SWAP"
     assert rag.graph_query_engine._pin.graph is None  # the request's pin is released
     assert "acme_corps" not in svc.graph or not swap  # the swap really happened
 
 
 @pytest.mark.parametrize("method", ["retrieve", "retrieve_multi_hop"])
-def test_seed_matching_and_formatting_read_the_request_graph(tmp_path, monkeypatch, method):
+def test_seed_matching_and_formatting_read_the_request_graph(
+    tmp_path, monkeypatch, method
+):
     """A graph published before seed matching (consolidation) or before formatting (a reload) is not read by the
-    request that began before it: the seed still matches and the chunk text is the request graph's."""
+    request that began before it: the seed still matches and the chunk text is the request graph's.
+    """
     svc, rag = _rag(tmp_path)
     extract = rag.entity_service.extract_entities
 
     def extract_then_consolidate(*args, **kwargs):
-        assert svc.consolidate_entities(EntityConsolidator(.85))["saved"]
+        assert svc.consolidate_entities(EntityConsolidator(0.85))["saved"]
         return extract(*args, **kwargs)
-    monkeypatch.setattr(rag.entity_service, "extract_entities", extract_then_consolidate)
+
+    monkeypatch.setattr(
+        rag.entity_service, "extract_entities", extract_then_consolidate
+    )
     rank = rag.graph_query_engine.rank_chunks_by_ppr
 
     def rank_then_reload(*args, **kwargs):
@@ -134,15 +153,20 @@ def test_seed_matching_and_formatting_read_the_request_graph(tmp_path, monkeypat
         reloaded.nodes["legacy_memory"]["metadata"] = {"text": "RELOADED"}
         svc._adopt(reloaded)
         return ranked
+
     monkeypatch.setattr(rag.graph_query_engine, "rank_chunks_by_ppr", rank_then_reload)
     texts = {r.chunk_id: r.text for r in getattr(rag, method)("acme_corps")}
-    assert texts.get("legacy_memory") == "acme evidence", "REQUEST_READ_A_LATER_GRAPH %r" % texts
-    assert svc.graph.nodes["legacy_memory"]["metadata"]["text"] == "RELOADED"  # both publications really happened
+    assert texts.get("legacy_memory") == "acme evidence", (
+        "REQUEST_READ_A_LATER_GRAPH %r" % texts
+    )
+    assert (
+        svc.graph.nodes["legacy_memory"]["metadata"]["text"] == "RELOADED"
+    )  # both publications really happened
 
 
 def test_the_next_request_reads_the_merged_graph(tmp_path):
     svc, rag = _rag(tmp_path)
-    assert svc.consolidate_entities(EntityConsolidator(.85))["saved"]
+    assert svc.consolidate_entities(EntityConsolidator(0.85))["saved"]
     assert rag.retrieve("acme_corps") == []  # absorbed: no longer a seed
     assert rag.graph_query_engine._pin.graph is None
 
@@ -152,6 +176,7 @@ def test_a_failed_request_releases_its_pin(tmp_path, monkeypatch):
 
     def boom(*args, **kwargs):
         raise RuntimeError("PPR_FAILED")
+
     monkeypatch.setattr(rag.graph_query_engine, "personalized_pagerank", boom)
     assert rag.retrieve("acme_corps") == []  # retrieve logs and returns []
     with pytest.raises(RuntimeError, match="PPR_FAILED"):
@@ -165,8 +190,10 @@ def test_an_engine_pin_nests_inside_a_request_pin(tmp_path):
     engine, old = rag.graph_query_engine, svc.graph
     with engine.one_graph() as outer:
         assert outer is old
-        assert svc.consolidate_entities(EntityConsolidator(.85))["saved"]
+        assert svc.consolidate_entities(EntityConsolidator(0.85))["saved"]
         with engine.one_graph() as inner:
             assert inner is old and engine.graph is old
-        assert engine.get_entity_neighbors("acme_corps") == [] and engine.graph is old  # nested public query
+        assert (
+            engine.get_entity_neighbors("acme_corps") == [] and engine.graph is old
+        )  # nested public query
     assert engine._pin.graph is None and engine.graph is svc.graph is not old

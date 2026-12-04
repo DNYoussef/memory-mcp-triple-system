@@ -31,13 +31,25 @@ from src.stores.kv_store import KVStore
 
 CAP = 25  # the owner's number
 WIDTH = 8
-META = {"project": ["alpha"], "who": "unit:p3cap", "why": "lifecycle cap", "bead": "lane-p3cap"}
+META = {
+    "project": ["alpha"],
+    "who": "unit:p3cap",
+    "why": "lifecycle cap",
+    "bead": "lane-p3cap",
+}
 
 
 class Embedder:
     def __init__(self):
-        self.spec = {"model_id": "unit-fixture", "revision": "r1", "dimension": WIDTH, "dtype": "float32-le",
-                     "normalization": "none", "truncation": "none", "prompt_name": "document"}
+        self.spec = {
+            "model_id": "unit-fixture",
+            "revision": "r1",
+            "dimension": WIDTH,
+            "dtype": "float32-le",
+            "normalization": "none",
+            "truncation": "none",
+            "prompt_name": "document",
+        }
 
     def encode(self, texts):
         return [[0.5] * WIDTH for _ in texts]
@@ -47,7 +59,11 @@ class Entities:
     def add_entities_to_graph(self, cid, text, graph):
         graph.add_entity_node("entity:p3cap", "PERSON", {"text": "Alice"})
         graph.add_relationship(cid, "entity:p3cap", "mentions")
-        return {"entities_added": 1, "relationships_created": 1, "entity_types": ["PERSON"]}
+        return {
+            "entities_added": 1,
+            "relationships_created": 1,
+            "entity_types": ["PERSON"],
+        }
 
 
 @pytest.fixture
@@ -56,10 +72,22 @@ def svc(tmp_path, monkeypatch):
     monkeypatch.setenv("CHROMA_PERSIST_DIR", str(tmp_path / "chroma"))
     monkeypatch.delenv("MEMORY_MCP_PROJECT", raising=False)
     monkeypatch.setattr(ep, "_shared", None)
-    index, kv, embed = VectorIndexer(str(tmp_path / "chroma")), KVStore(str(tmp_path / "agent_kv.db")), Embedder()
-    s = MemoryIngestionService(embed, index, GraphService(str(tmp_path)), Entities(), None,
-                               MemoryLifecycleManager(index, kv, embed), EventLog(str(tmp_path / "events.db")),
-                               None, kv)
+    index, kv, embed = (
+        VectorIndexer(str(tmp_path / "chroma")),
+        KVStore(str(tmp_path / "agent_kv.db")),
+        Embedder(),
+    )
+    s = MemoryIngestionService(
+        embed,
+        index,
+        GraphService(str(tmp_path)),
+        Entities(),
+        None,
+        MemoryLifecycleManager(index, kv, embed),
+        EventLog(str(tmp_path / "events.db")),
+        None,
+        kv,
+    )
     store(s, "The first note records the collection.")
     return s
 
@@ -78,21 +106,36 @@ def legacy(svc, n, stage):
     random.Random(7).shuffle(rows)
     old = {i: now - (100 + n - i) * 86400 for i in rows}
     svc._indexer.collection.add(
-        ids=[ids[i] for i in rows], documents=[f"Legacy note {i}." for i in rows],
+        ids=[ids[i] for i in rows],
+        documents=[f"Legacy note {i}." for i in rows],
         embeddings=[[0.1 * (1 + i % 5)] * WIDTH for i in rows],
-        metadatas=[{"stage": stage, "last_accessed_ts": old[i], "demoted_at_ts": old[i],
-                    "file_path": f"/legacy/{i}.md"} for i in rows])
+        metadatas=[
+            {
+                "stage": stage,
+                "last_accessed_ts": old[i],
+                "demoted_at_ts": old[i],
+                "file_path": f"/legacy/{i}.md",
+            }
+            for i in rows
+        ],
+    )
     return ids
 
 
 def demoted(svc, ids):
     got = svc._indexer.collection.get(ids=ids, include=["metadatas"])
-    return sorted(i for i, m in zip(got["ids"], got["metadatas"]) if m["stage"] == "demoted")
+    return sorted(
+        i for i, m in zip(got["ids"], got["metadatas"]) if m["stage"] == "demoted"
+    )
 
 
 def archived(svc, ids):
     left = set(svc._indexer.collection.get(ids=ids)["ids"])
-    return sorted(i for i in ids if i not in left and svc._kv_store.get(f"archived:{i}") is not None)
+    return sorted(
+        i
+        for i in ids
+        if i not in left and svc._kv_store.get(f"archived:{i}") is not None
+    )
 
 
 def test_each_store_demotes_the_cap_oldest_first_and_the_backlog_drains(svc):
@@ -100,7 +143,7 @@ def test_each_store_demotes_the_cap_oldest_first_and_the_backlog_drains(svc):
     store(svc, "The second note.")
     assert demoted(svc, ids) == ids[:CAP]
     store(svc, "The third note.")
-    assert demoted(svc, ids) == ids[:2 * CAP]
+    assert demoted(svc, ids) == ids[: 2 * CAP]
     store(svc, "The fourth note.")
     assert demoted(svc, ids) == ids  # the tail is reached: nothing starves
 
@@ -110,18 +153,24 @@ def test_each_store_archives_the_cap_oldest_first_and_the_backlog_drains(svc):
     store(svc, "The second note.")
     assert archived(svc, ids) == ids[:CAP]
     store(svc, "The third note.")
-    assert archived(svc, ids) == ids[:2 * CAP]
+    assert archived(svc, ids) == ids[: 2 * CAP]
     store(svc, "The fourth note.")
     assert archived(svc, ids) == ids
 
 
-@pytest.mark.parametrize("stage,operation,readback", [("active", "update", "update_problem"),
-                                                     ("demoted", "delete", "absent_problem")])
-def test_store_work_is_capped_with_failed_work_counted(svc, monkeypatch, stage, operation, readback):
+@pytest.mark.parametrize(
+    "stage,operation,readback",
+    [("active", "update", "update_problem"), ("demoted", "delete", "absent_problem")],
+)
+def test_store_work_is_capped_with_failed_work_counted(
+    svc, monkeypatch, stage, operation, readback
+):
     # Keel F2: count the work instead of timing it. 200 eligible rows; every third write raises.
     ids = legacy(svc, 200, stage)
     ours, writes, reads = set(ids), [], []
-    real_op, real_rb = getattr(svc._indexer.collection, operation), getattr(durable_ack, readback)
+    real_op, real_rb = getattr(svc._indexer.collection, operation), getattr(
+        durable_ack, readback
+    )
 
     def op(**kw):
         hit = [i for i in kw["ids"] if i in ours]
@@ -133,6 +182,7 @@ def test_store_work_is_capped_with_failed_work_counted(svc, monkeypatch, stage, 
     def rb(indexer, cids, *a, **k):
         reads.extend(i for i in cids if i in ours)
         return real_rb(indexer, cids, *a, **k)
+
     monkeypatch.setattr(svc._indexer.collection, operation, op)
     monkeypatch.setattr(durable_ack, readback, rb)
     store(svc, "The second note.")
@@ -140,8 +190,13 @@ def test_store_work_is_capped_with_failed_work_counted(svc, monkeypatch, stage, 
     assert len(reads) == CAP - CAP // 3  # one read-back per write that did not raise
 
 
-@pytest.mark.parametrize("stage,operation,inspect", [("active", "update", demoted), ("demoted", "delete", archived)])
-def test_failed_oldest_batch_does_not_starve_writable_tail(svc, monkeypatch, stage, operation, inspect):
+@pytest.mark.parametrize(
+    "stage,operation,inspect",
+    [("active", "update", demoted), ("demoted", "delete", archived)],
+)
+def test_failed_oldest_batch_does_not_starve_writable_tail(
+    svc, monkeypatch, stage, operation, inspect
+):
     # Keel F1, copied from work/keel-lifecap-audit/ee8d7c0-backlog/tests/unit/test_failure_backlog.py (red on ee8d7c0)
     ids = legacy(svc, 26, stage)
     blocked = set(ids[:25])
@@ -153,6 +208,7 @@ def test_failed_oldest_batch_does_not_starve_writable_tail(svc, monkeypatch, sta
         if blocked.intersection(kwargs["ids"]):
             raise RuntimeError("planted persistent row failure")
         return real(**kwargs)
+
     monkeypatch.setattr(svc._indexer.collection, operation, fail_oldest)
     store(svc, "A note after the first failed maintenance batch.")
     store(svc, "A note after the second failed maintenance batch.")
@@ -163,7 +219,9 @@ def test_failed_oldest_batch_does_not_starve_writable_tail(svc, monkeypatch, sta
 def test_direct_calls_without_a_limit_keep_todays_whole_pass(svc):
     ids = legacy(svc, CAP + 5, "active")
     life = svc._lifecycle_manager
-    assert life.demote_stale_chunks() == len(ids)  # the scheduler's call: unchanged, every stale chunk
+    assert life.demote_stale_chunks() == len(
+        ids
+    )  # the scheduler's call: unchanged, every stale chunk
     assert life.archive_demoted_chunks(-1) == len(ids)
 
 
@@ -176,25 +234,43 @@ def test_negative_limit_is_refused(svc):
 
 
 def test_a_missing_or_none_stamp_orders_as_zero():
-    assert _oldest_first(["c", "b", "a"], [{"t": 5.0}, {"t": None}, {}], "t", None) == [2, 1, 0]
+    assert _oldest_first(["c", "b", "a"], [{"t": 5.0}, {"t": None}, {}], "t", None) == [
+        2,
+        1,
+        0,
+    ]
 
 
 def test_archive_tolerates_a_reply_without_metadatas():
     life = MemoryLifecycleManager(Mock(), Mock())
-    life.vector_indexer.collection.get.return_value = {"ids": ["x1"], "documents": ["text"], "metadatas": None}
-    assert life.archive_demoted_chunks(limit=CAP) == 1  # metadatas None reads as {}; every mock call succeeds
+    life.vector_indexer.collection.get.return_value = {
+        "ids": ["x1"],
+        "documents": ["text"],
+        "metadatas": None,
+    }
+    assert (
+        life.archive_demoted_chunks(limit=CAP) == 1
+    )  # metadatas None reads as {}; every mock call succeeds
 
 
 def test_capped_passes_over_v2_rows_go_oldest_first(svc):
     # Assayer 2: the capped path through _v2_restage and _v2_transact
-    texts = ["The first note records the collection."] + [f"Version two note number {i}." for i in range(CAP + 5)]
+    texts = ["The first note records the collection."] + [
+        f"Version two note number {i}." for i in range(CAP + 5)
+    ]
     for text in texts[1:]:
         store(svc, text)
     col, life = svc._indexer.collection, svc._lifecycle_manager
 
     def by_age(stage, field):
         got = col.get(where={"stage": stage}, include=["metadatas"])
-        return [i for _, i in sorted((m[field], i) for i, m in zip(got["ids"], got["metadatas"]))]
+        return [
+            i
+            for _, i in sorted(
+                (m[field], i) for i, m in zip(got["ids"], got["metadatas"])
+            )
+        ]
+
     active = by_age("active", "last_accessed_ts")
     assert len(active) == CAP + 6 and all(i.startswith("mc2:") for i in active)
     assert life.demote_stale_chunks(-1, limit=CAP) == CAP
@@ -204,10 +280,16 @@ def test_capped_passes_over_v2_rows_go_oldest_first(svc):
     assert life.archive_demoted_chunks(-1, limit=10) == 10
     assert by_age("demoted", "demoted_at_ts") == longest[10:]
     assert col.get(ids=longest[:10])["ids"] == []
-    assert all(json.loads(svc._kv_store.get(f"archived:{cid}"))["text"] in texts for cid in longest[:10])
+    assert all(
+        json.loads(svc._kv_store.get(f"archived:{cid}"))["text"] in texts
+        for cid in longest[:10]
+    )
 
 
-CASES = [("active", "update", "demote_stale_chunks", demoted), ("demoted", "delete", "archive_demoted_chunks", archived)]
+CASES = [
+    ("active", "update", "demote_stale_chunks", demoted),
+    ("demoted", "delete", "archive_demoted_chunks", archived),
+]
 
 
 def failing(svc, monkeypatch, operation, blocked):
@@ -220,17 +302,22 @@ def failing(svc, monkeypatch, operation, blocked):
         if blocked.intersection(kw["ids"]):
             raise RuntimeError("planted persistent row failure")
         return real(**kw)
+
     monkeypatch.setattr(col, operation, call)
     return calls
 
 
 @pytest.mark.parametrize("stage,operation,method,inspect", CASES)
-def test_stores_an_hour_apart_do_not_starve_the_tail(svc, monkeypatch, stage, operation, method, inspect):
+def test_stores_an_hour_apart_do_not_starve_the_tail(
+    svc, monkeypatch, stage, operation, method, inspect
+):
     # Keel r2 F1, ported from work/keel-lifecap-audit/r2/retry-checks/tests/unit/test_retry_audit.py (red on 36aa132):
     # the clock moves 3601 s between stores; raising=False because the fixed module needs no clock
     ids = legacy(svc, 26, stage)
     now = [100.0]
-    monkeypatch.setattr(st, "time", SimpleNamespace(monotonic=lambda: now[0]), raising=False)
+    monkeypatch.setattr(
+        st, "time", SimpleNamespace(monotonic=lambda: now[0]), raising=False
+    )
     calls = failing(svc, monkeypatch, operation, set(ids[:25]))
     for n in range(3):
         store(svc, f"Hourly maintenance note number {n}")
@@ -240,17 +327,23 @@ def test_stores_an_hour_apart_do_not_starve_the_tail(svc, monkeypatch, stage, op
 
 
 @pytest.mark.parametrize("stage,operation,method,inspect", CASES)
-def test_rows_that_keep_failing_are_retried_in_turn(svc, monkeypatch, stage, operation, method, inspect):
+def test_rows_that_keep_failing_are_retried_in_turn(
+    svc, monkeypatch, stage, operation, method, inspect
+):
     ids = legacy(svc, CAP + 5, stage)
     calls = failing(svc, monkeypatch, operation, set(ids))
     store(svc, "The second note.")
     assert calls == ids[:CAP]
-    store(svc, "The third note.")  # the 5 never tried come first, then the failed, least recently failed first
-    assert calls[CAP:] == ids[CAP:] + ids[:CAP - 5]
+    store(
+        svc, "The third note."
+    )  # the 5 never tried come first, then the failed, least recently failed first
+    assert calls[CAP:] == ids[CAP:] + ids[: CAP - 5]
 
 
 @pytest.mark.parametrize("stage,operation,method,inspect", CASES)
-def test_an_uncapped_pass_retries_a_marked_row_and_clears_it(svc, monkeypatch, stage, operation, method, inspect):
+def test_an_uncapped_pass_retries_a_marked_row_and_clears_it(
+    svc, monkeypatch, stage, operation, method, inspect
+):
     ids = legacy(svc, 2, stage)
     life, col = svc._lifecycle_manager, svc._indexer.collection
     real = getattr(col, operation)
@@ -258,12 +351,16 @@ def test_an_uncapped_pass_retries_a_marked_row_and_clears_it(svc, monkeypatch, s
     assert getattr(life, method)(limit=1) == 0
     assert life._lifecycle_failed == {(stage, ids[0]): None}
     monkeypatch.setattr(col, operation, real)
-    assert getattr(life, method)() == 2  # the scheduler's pass: every candidate, the marked one included
+    assert (
+        getattr(life, method)() == 2
+    )  # the scheduler's pass: every candidate, the marked one included
     assert inspect(svc, ids) == ids and life._lifecycle_failed == {}
 
 
 @pytest.mark.parametrize("stage,operation,method,inspect", CASES)
-def test_the_record_holds_only_current_candidates(svc, monkeypatch, stage, operation, method, inspect):
+def test_the_record_holds_only_current_candidates(
+    svc, monkeypatch, stage, operation, method, inspect
+):
     ids = legacy(svc, CAP + 5, stage)
     life, col = svc._lifecycle_manager, svc._indexer.collection
     real_delete = col.delete
@@ -273,14 +370,21 @@ def test_the_record_holds_only_current_candidates(svc, monkeypatch, stage, opera
     real_delete(ids=ids[:10])  # rows that left the candidate set some other way
     assert getattr(life, method)(limit=CAP) == 0
     left = set(col.get(ids=ids)["ids"])
-    assert {i for s, i in life._lifecycle_failed} <= left and len(life._lifecycle_failed) == len(left)
+    assert {i for s, i in life._lifecycle_failed} <= left and len(
+        life._lifecycle_failed
+    ) == len(left)
     real_delete(ids=ids)
     assert getattr(life, method)(limit=CAP) == 0
     assert life._lifecycle_failed == {}
 
 
-@pytest.mark.parametrize("method,stage", [("demote_stale_chunks", "active"), ("archive_demoted_chunks", "demoted")])
-def test_the_record_is_only_touched_under_the_write_lock(svc, monkeypatch, method, stage):
+@pytest.mark.parametrize(
+    "method,stage",
+    [("demote_stale_chunks", "active"), ("archive_demoted_chunks", "demoted")],
+)
+def test_the_record_is_only_touched_under_the_write_lock(
+    svc, monkeypatch, method, stage
+):
     # ported from Keel r2 test_retry_state_is_inside_write_lock, renamed to this round's record methods
     life = svc._lifecycle_manager
     lock, held, events = life._mutation_lock, [], []
@@ -293,6 +397,7 @@ def test_the_record_is_only_touched_under_the_write_lock(svc, monkeypatch, metho
                 yield
             finally:
                 held.pop()
+
     monkeypatch.setattr(life, "_mutation_lock", observed())
     for name in ("_failed_order", "_attempting", "_succeeded"):
         real = getattr(life, name)
@@ -301,6 +406,7 @@ def test_the_record_is_only_touched_under_the_write_lock(svc, monkeypatch, metho
             assert held, "record touched outside the write lock"
             events.append(_name)
             return _real(*a, **kw)
+
         monkeypatch.setattr(life, name, wrapped)
     legacy(svc, 1, stage)
     assert getattr(life, method)(limit=1) == 1
@@ -308,7 +414,9 @@ def test_the_record_is_only_touched_under_the_write_lock(svc, monkeypatch, metho
 
 
 @pytest.mark.parametrize("stage,operation,method,inspect", CASES)
-def test_a_query_error_keeps_the_rotation(svc, monkeypatch, stage, operation, method, inspect):
+def test_a_query_error_keeps_the_rotation(
+    svc, monkeypatch, stage, operation, method, inspect
+):
     # Keel r3 F3, ported from work/keel-lifecap-audit/r3/retry-checks/tests/unit/test_retry_audit_r3.py
     # ::test_query_error_preserves_rotation (archive red on d8879de): a failed candidate query must not prune the record
     ids = legacy(svc, 26, stage)
@@ -320,6 +428,7 @@ def test_a_query_error_keeps_the_rotation(svc, monkeypatch, stage, operation, me
         if broken[0] and {"stage": stage} in (kw.get("where") or {}).get("$and", []):
             raise RuntimeError("planted transient query failure")
         return real_get(*a, **kw)
+
     monkeypatch.setattr(col, "get", query)
     for n in range(3):
         broken[0] = False
@@ -331,8 +440,9 @@ def test_a_query_error_keeps_the_rotation(svc, monkeypatch, stage, operation, me
 
 
 @pytest.mark.parametrize("stage,operation,method,inspect", CASES)
-def test_a_direct_call_with_a_query_error_returns_zero_and_keeps_the_record(svc, monkeypatch, stage, operation, method,
-                                                                             inspect):
+def test_a_direct_call_with_a_query_error_returns_zero_and_keeps_the_record(
+    svc, monkeypatch, stage, operation, method, inspect
+):
     ids = legacy(svc, 2, stage)
     life, col = svc._lifecycle_manager, svc._indexer.collection
     failing(svc, monkeypatch, operation, set(ids))
@@ -342,6 +452,9 @@ def test_a_direct_call_with_a_query_error_returns_zero_and_keeps_the_record(svc,
 
     def broken(*a, **kw):
         raise RuntimeError("planted query failure")
+
     monkeypatch.setattr(col, "get", broken)
-    assert getattr(life, method)(limit=1) == 0  # as before the cap: logged, nothing raised
+    assert (
+        getattr(life, method)(limit=1) == 0
+    )  # as before the cap: logged, nothing raised
     assert life._lifecycle_failed == marked

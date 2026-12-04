@@ -24,7 +24,14 @@ from src.stores.kv_store import KVStore
 
 T12, T15 = "2026-10-14T12:00:00Z", "2026-10-14T15:00:00Z"
 STORED = "2026-10-14T12:00:00"  # ingestion stamps naive utcnow (UTC)
-BELIEF_TABLES = ("belief_seq", "beliefs", "assertions", "edges", "aliases", "belief_receipts")
+BELIEF_TABLES = (
+    "belief_seq",
+    "beliefs",
+    "assertions",
+    "edges",
+    "aliases",
+    "belief_receipts",
+)
 OTHER_TABLES = ("kv_store", "observations", "sessions")
 ROW_TABLES = ("beliefs", "assertions", "edges", "aliases")
 FIXTURES = Path(__file__).resolve().parent.parent / "fixtures"
@@ -527,7 +534,9 @@ def test_uninstall_archives_live_rows(tmp_path, files):
     s.add_assertion("live", "k.after", polarity=-1, source_type="reported",
                     observed_at=T15, recorded_at=T15, chunk_id="c2", claim="a")  # fmt: skip
     s.add_edge("live", "k.after", "k.before", "depends_on", 0.5)
-    s.add_receipt("c2", 0)  # the receipts table is archived, dropped and restored with the rest
+    s.add_receipt(
+        "c2", 0
+    )  # the receipts table is archived, dropped and restored with the rest
     s.close()
     before = snapshot(db, BELIEF_TABLES)
     assert any(r[0] == "live" and r[1] == "k.after" for r in before["beliefs"])

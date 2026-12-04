@@ -26,7 +26,11 @@ class _FakePinned:
 def _trust_test_vectors(monkeypatch):
     """These tests cover indexing mechanics, not provenance: the 1A provenance and collection-record
     refusals are exercised end to end by laneC/work/p1a/gate_1a.py (check c)."""
-    monkeypatch.setattr(embedding_pipeline, "check_vectors", lambda vectors, prompt: _FakePinned(len(vectors[0])))
+    monkeypatch.setattr(
+        embedding_pipeline,
+        "check_vectors",
+        lambda vectors, prompt: _FakePinned(len(vectors[0])),
+    )
     # 1C r2: an explicit store path must be the configured one; these temp stores are the only configuration
     monkeypatch.delenv("MEMORY_MCP_DATA_DIR", raising=False)
     monkeypatch.delenv("CHROMA_PERSIST_DIR", raising=False)
@@ -261,6 +265,7 @@ class TestVectorIndexer:
             def encode(self, texts, *, prompt_name):
                 assert prompt_name == embedding_pipeline.DOCUMENT
                 return np.full((len(texts), 384), 0.2, dtype=np.float32)
+
         monkeypatch.setattr(embedding_pipeline, "loaded_embedder", lambda: _Pipe())
         indexer.create_collection(vector_size=384)
 
@@ -282,7 +287,9 @@ class TestVectorIndexer:
         assert success is True
 
         # Verify update
-        updated_result = indexer.collection.get(ids=[chunk_id], include=["documents", "embeddings"])
+        updated_result = indexer.collection.get(
+            ids=[chunk_id], include=["documents", "embeddings"]
+        )
         assert updated_result["documents"][0] == "Updated document text"
         assert abs(updated_result["embeddings"][0][0] - 0.2) < 1e-6
 
