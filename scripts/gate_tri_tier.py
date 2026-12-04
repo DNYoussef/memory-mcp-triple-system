@@ -1,6 +1,9 @@
 #!/usr/bin/env python
 """Phase-0 tri-tier acceptance gate. Isolated-data, PostHog-canary, tier-death-RED.
-Run: python scripts/gate_tri_tier.py   (exit 0 = green, nonzero = red)."""
+Run: python scripts/gate_tri_tier.py
+Exit 0 = GREEN (measured). Exit 1 = RED. Exit 2 = NOT RUN: the pinned embedder has no CPU fallback (1A) and this
+machine has no CUDA, so nothing could be stored and no tier was measured. Exit 2 is never acceptance; a caller
+that tolerates it (CI on a runner without a GPU) says so itself."""
 import json, os, shutil, sys, tempfile, uuid
 from pathlib import Path
 from unittest.mock import patch
@@ -17,6 +20,13 @@ REINFORCE = [
     "In project triplecheck, Wilhelmina Ashgrove tuned the GuardSpine reactor again.",
 ]
 
+NOT_RUN = 2
+
+
+class _NoCuda(Exception):
+    pass
+
+
 def _hermetic():
     d = tempfile.mkdtemp(prefix="mmts-gate-")
     os.environ["MEMORY_MCP_DATA_DIR"] = d
@@ -28,6 +38,7 @@ def _hermetic():
 def main():
     data_dir = _hermetic()
     failures = []
+    not_run = None
     telemetry_attempts = []
 
     def block_enabled_telemetry(client, message, disable_geoip=None):
@@ -48,30 +59,31 @@ def main():
             import torch
             if torch.cuda.is_available():
                 raise
-            # The pinned embedder has no CPU fallback (1A), so on a machine without CUDA nothing can be stored
-            # and no tier can be measured. Say so and stop: this is NOT a pass.
-            print("=== gate_tri_tier: NOT RUN ===")
-            print(f"  {e}. Nothing can be stored here, so the gate proved nothing. Run it on a machine with a GPU.")
-            print("::warning title=Tri-tier acceptance gate NOT RUN::No CUDA on this runner; the gate proved nothing here.")
-            return 0
+            # No CUDA: nothing can be stored and no tier can be measured. The exit is decided after the cleanup
+            # and telemetry checks below, so a failure seen on the way here is still a RED.
+            raise _NoCuda(str(e)) from e
         tool = NexusSearchTool(config)
         call = lambda n, a: json.dumps(handle_call_tool(n, a, tool), default=str)
 
-        call("memory_store", {"text": TEXT, "metadata": {
-            "who": "gate", "when": "2026-07-06", "project": "triplecheck", "why": "gate"}})
-        for extra in REINFORCE:
-            call("memory_store", {"text": extra, "metadata": {
-                "who": "gate", "when": "2026-07-06", "project": "triplecheck", "why": "reinforce"}})
+        for text, why in [(TEXT, "gate")] + [(extra, "reinforce") for extra in REINFORCE]:
+            stored = call("memory_store", {"text": text, "metadata": {
+                "who": "gate", "when": "2026-07-06", "project": "triplecheck", "why": why}})
+            if json.loads(stored).get("isError"):
+                failures.append(f"memory_store failed: {stored[:300]}")
 
         # (1) exact-canary fusion
         fused = call("unified_search", {"query": "zebra-quasar reactor", "limit": 5})
         if CANARY not in fused:
             failures.append(f"fusion did not return exact canary {CANARY}")
 
-        # (2) graph tier participates: its entity resolves via hipporag
+        # (2) graph tier participates: its entity resolves via hipporag. Only RESULT parts count, and only for a
+        # word that is in every stored note and not in the query: the reply's header echoes the query, so a
+        # search for the query's own words passed on an empty result.
         graph_out = call("hipporag_retrieve", {"query": "Wilhelmina Ashgrove triplecheck", "limit": 5})
-        if "Wilhelmina" not in graph_out and CANARY not in graph_out:
-            failures.append("graph/hipporag tier returned nothing for a graph-only entity")
+        results = [c.get("text", "") for c in json.loads(graph_out).get("content", [])
+                   if c.get("text", "").lstrip().startswith("Result ")]
+        if not any("GuardSpine" in r for r in results):
+            failures.append("graph/hipporag tier returned no stored note for a graph-only entity")
 
         # (3) bayesian tier ran (numeric posterior, not an 'unavailable' string)
         bay = call("bayesian_inference", {"query": "Wilhelmina Ashgrove"}).lower()
@@ -85,6 +97,8 @@ def main():
         poisoned = call("hipporag_retrieve", {"query": "Wilhelmina Ashgrove triplecheck", "limit": 5})
         if poisoned == graph_out:
             failures.append("disabling graph tier did not change output - tier is not load-bearing (silent single-tier)")
+    except _NoCuda as e:
+        not_run = str(e)
     except Exception as e:
         failures.append(f"gate crashed: {e}")
     finally:
@@ -95,6 +109,11 @@ def main():
             )
         shutil.rmtree(data_dir, ignore_errors=True)
 
+    if not_run and not failures:
+        print("=== gate_tri_tier: NOT RUN ===")
+        print(f"  {not_run}. Nothing can be stored here, so no tier was measured. This is not a pass.")
+        print("  Acceptance needs a run on a machine with a GPU.")
+        return NOT_RUN
     print(f"=== gate_tri_tier (canary {CANARY[:14]}) ===")
     for f in failures:
         print(f"  RED: {f}")
