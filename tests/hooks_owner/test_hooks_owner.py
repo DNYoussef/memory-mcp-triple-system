@@ -649,6 +649,12 @@ class TestSubmitterLock(Base):
         a.kill()
         a.wait(timeout=30)
         self.owner.mode = "ok"
+        # Started through a venv's python.exe the submitter is two processes: the launcher, whose PID Popen holds,
+        # and the interpreter it starts, which holds the lock and dies a moment after the launcher. Give the lock
+        # up to 5 s to come free. The planted hang is 8 s, so a submitter that survived still holds it then.
+        freed_by = time.monotonic() + 5
+        while lock_held(self.state) and time.monotonic() < freed_by:
+            time.sleep(0.05)
         self.assertFalse(
             lock_held(self.state), "a killed submitter still holds the lock"
         )
