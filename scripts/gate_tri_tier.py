@@ -27,6 +27,29 @@ class _NoCuda(Exception):
     pass
 
 
+def _posterior(reply):
+    """The distributions in a successful bayesian_inference reply. The handler answers with the JSON text
+    {"results": {variable: {"probabilities": {state: p}, "entropy": e}}, "evidence": ..., "timeout": ...}.
+    Returned: {variable: probabilities} for every variable whose probabilities are numbers between 0 and 1 that
+    sum to 1. Empty for an error reply, for text that is not that JSON, and for a result without such an entry."""
+    if reply.get("isError"):
+        return {}
+    try:
+        results = json.loads(reply["content"][0]["text"])["results"]
+    except (KeyError, IndexError, TypeError, ValueError):
+        return {}
+    if not isinstance(results, dict):
+        return {}
+
+    def is_distribution(d):
+        return (isinstance(d, dict) and len(d) > 0
+                and all(isinstance(p, (int, float)) and not isinstance(p, bool) and 0 <= p <= 1 for p in d.values())
+                and abs(sum(d.values()) - 1.0) < 1e-6)
+
+    found = {var: r.get("probabilities") for var, r in results.items() if isinstance(r, dict)}
+    return {var: d for var, d in found.items() if is_distribution(d)}
+
+
 def _hermetic():
     d = tempfile.mkdtemp(prefix="mmts-gate-")
     os.environ["MEMORY_MCP_DATA_DIR"] = d
@@ -89,9 +112,10 @@ def main():
         if not any("GuardSpine" in r for r in results):
             failures.append("graph/hipporag tier returned no stored note for a graph-only entity")
 
-        # (3) bayesian tier ran (numeric posterior, not an 'unavailable' string)
-        bay = call("bayesian_inference", {"query": "Wilhelmina Ashgrove"}).lower()
-        if "unavailable" in bay or "no co-occurrence" in bay or not any(c.isdigit() for c in bay):
+        # (3) bayesian tier ran: a successful reply that holds a probability distribution. A digit anywhere in
+        # the reply used to count, so an error such as "expected 2 states" passed.
+        bay = call("bayesian_inference", {"query": "Wilhelmina Ashgrove"})
+        if not _posterior(json.loads(bay)):
             failures.append(f"bayesian tier did not produce a numeric posterior: {bay[:400]}")
 
         # (4) POISON: kill the graph tier, fusion must OBSERVABLY change (not silently identical)
