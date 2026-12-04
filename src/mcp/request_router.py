@@ -835,11 +835,32 @@ def handle_bayesian_inference(
                 "isError": True,
             }
 
-        # The same name-to-node rule the engines apply (src/bayesian/node_names.py).
-        from ..bayesian.node_names import node_for
-
+        # Graph nodes are normalized (lowercase, spaces->underscores) and NER
+        # often stores a multi-word entity under a single token (spaCy tags
+        # "Wilhelmina Ashgrove" as just "wilhelmina"). Try, in priority order:
+        # the raw form, the underscored form, then each lowercased word.
         nodes = set(network.nodes())
-        node_var = node_for(query_var, nodes)
+        candidates = [query_var, query_var.lower().replace(" ", "_")]
+        # per-word fallback: skip short/stopword tokens so we don't match a
+        # common node ("the", "project") when the real entity is absent.
+        _stop = {
+            "the",
+            "and",
+            "for",
+            "with",
+            "that",
+            "this",
+            "about",
+            "tell",
+            "what",
+            "from",
+        }
+        candidates += [
+            w.lower()
+            for w in query_var.split()
+            if len(w) > 3 and w.lower() not in _stop
+        ]
+        node_var = next((v for v in candidates if v in nodes), None)
         if node_var is None:
             return {
                 "content": [

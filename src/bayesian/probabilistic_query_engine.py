@@ -95,8 +95,9 @@ class ProbabilisticQueryEngine:
         if evidence is None:
             evidence = {}
 
-        # A caller may name an entity as a person writes it ("Wilhelmina Ashgrove"); the network knows nodes
-        # ("wilhelmina"). A name that maps to no node is passed on unchanged and gets no result, as before.
+        # A caller may name an entity as a person writes it ("Wilhelmina"); the network knows nodes
+        # ("wilhelmina"). Whole names only. A name that maps to no node is passed on unchanged and gets no
+        # result, as before.
         nodes = set(effective_network.nodes())
         query_vars = [node_for(var, nodes) or var for var in query_vars]
 
