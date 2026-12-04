@@ -27,7 +27,6 @@ import secrets
 import shutil
 import time
 from collections import Counter
-from pathlib import Path
 
 try:  # imported as the src.hooks package (tests, tools)
     from . import owner_client as oc

@@ -38,3 +38,7 @@ dependencies = [
 [build-system]
 requires = ["hatchling"]
 build-backend = "hatchling.build"
+
+[tool.ruff.lint.per-file-ignores]
+# pytest fixtures are imported by name and then named again as test arguments
+"tests/**" = ["F811"]

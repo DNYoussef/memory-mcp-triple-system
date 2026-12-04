@@ -37,6 +37,12 @@ from ..indexing.embedding_pipeline import CollectionModelMismatchError, Document
 from ..indexing.vector_indexer import VectorIndexer, chroma_read, reopen_if_stale, write_lock
 from ..stores import durable_ack, idem_v2
 from ..stores.idem_v2 import KV_STATES, LIFECYCLE_KEYS, Uncertain
+from src.belief_web.belief_store import (
+    BeliefStore,
+    BeliefValidationError,
+    locate_chunks,
+)
+from src.belief_web.solver import EDGE_TYPES, EdgeConflict
 
 # Row metadata the store sets itself; a generated (transport) field never overrides these.
 _RESERVED = frozenset({
@@ -44,13 +50,6 @@ _RESERVED = frozenset({
     "last_accessed_ts", "access_count", "parent_text_length", "chunk_index", "total_chunks", "v2_note_key",
     "v2_chunk_id",
 })
-
-from src.belief_web.belief_store import (
-    BeliefStore,
-    BeliefValidationError,
-    locate_chunks,
-)
-from src.belief_web.solver import EDGE_TYPES, EdgeConflict
 
 BELIEF_FIELDS = {
     "key",

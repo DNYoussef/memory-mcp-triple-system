@@ -32,7 +32,7 @@ def uncertain(make, text, **meta):
 
 def merged_and_archived(make, env):
     svc = make()
-    a, b = store(svc, NOTES[0], who="unit:a"), store(svc, NOTES[1], who="unit:b")
+    a, _ = store(svc, NOTES[0], who="unit:a"), store(svc, NOTES[1], who="unit:b")
     life = svc._lifecycle_manager
     assert consolidate_all(life) == 1
     survivor = svc._indexer.collection.get()["ids"][0]

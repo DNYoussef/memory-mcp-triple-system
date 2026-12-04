@@ -20,7 +20,6 @@ must survive the round trip, not merely "non-empty".
 
 import io
 import json
-import os
 from pathlib import Path
 
 import pytest

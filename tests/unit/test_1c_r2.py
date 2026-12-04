@@ -15,7 +15,6 @@ from src.indexing.vector_indexer import VectorIndexer, resolve_persist_dir
 from src.memory.lifecycle_manager import MemoryLifecycleManager
 from src.services.graph_service import GraphService
 from src.services.memory_ingestion_service import MemoryIngestionService
-from src.stores import idem_v2
 from src.stores.event_log import EventLog
 from src.stores.kv_store import KVStore
 

@@ -301,3 +301,40 @@ def test_repeat_whose_insert_fails_is_scoped_to_the_note(tool):
     out, text = _store(tool)
     assert "\nStatus: note already stored and verified\n" in text and "nothing changed" not in text
     assert "\nDecision capture failed (OperationalError); repeat this call to retry" in text
+
+
+@pytest.mark.parametrize("kind", ["decision", "note"])
+def test_repeat_that_records_a_belief_does_not_say_nothing_changed(tool, monkeypatch, kind):
+    """Keel r7 F12: the first call stored the note and failed its belief; the repeat writes the belief."""
+    from src.belief_web.belief_store import BeliefStore
+
+    belief = {"key": "t.x.causes_y", "claim": "x causes y", "value": True, "source_type": "inferred"}
+    real = BeliefStore._insert_assertion
+
+    def broken(*args, **kwargs):
+        raise sqlite3.OperationalError("disk I/O error")
+
+    monkeypatch.setattr(BeliefStore, "_insert_assertion", broken)
+    out, text = _store(tool, type=kind, beliefs=[belief])
+    assert not out["isError"] and out["beliefs_recorded"] == 0 and "\nBelief errors: " in text
+    monkeypatch.setattr(BeliefStore, "_insert_assertion", real)
+    out, text = _store(tool, type=kind, beliefs=[belief])
+    assert out["beliefs_recorded"] == 1 and "\nBeliefs: recorded 1" in text
+    assert "\nStatus: note already stored and verified\n" in text and "nothing changed" not in text
+    out, text = _store(tool, type=kind, beliefs=[belief])  # now everything is in: an ordinary repeat
+    assert "\nStatus: already stored (verified, nothing changed)\n" in text and "(1 already recorded)" in text
+
+
+def test_repeat_whose_belief_fails_again_does_not_say_nothing_changed(tool, monkeypatch):
+    from src.belief_web.belief_store import BeliefStore
+
+    belief = {"key": "t.x.causes_y", "claim": "x causes y", "value": True, "source_type": "inferred"}
+
+    def broken(*args, **kwargs):
+        raise sqlite3.OperationalError("disk I/O error")
+
+    monkeypatch.setattr(BeliefStore, "_insert_assertion", broken)
+    _store(tool, type="note", beliefs=[belief])  # the note is stored, its belief is not
+    out, text = _store(tool, type="note", beliefs=[belief])
+    assert not out["isError"] and out["beliefs_recorded"] == 0 and "\nBelief errors: " in text
+    assert "\nStatus: note already stored and verified\n" in text and "nothing changed" not in text

@@ -8,7 +8,6 @@ NASA Rule 10 Compliant: All functions <=60 LOC
 """
 
 import json
-import os
 import time
 import asyncio
 import threading
@@ -273,17 +272,19 @@ def handle_memory_store(
         decision = _capture_decision(text, metadata, filled, result, tool)
         repeat = result.get("status") == "already_stored"
         repaired = repeat and decision == "captured"  # the note was in, its decision observation was not
+        beliefs = result.get("beliefs")
         notices = ""
         if repeat:
-            # "nothing changed" only when the capture had nothing to do; a repair or a failed capture is not that
-            notices = "\nStatus: " + ("note already stored and verified" if decision else "already stored (verified, nothing changed)")
+            # "nothing changed" only when neither the capture nor the belief record did or tried anything: a
+            # repair, a failed capture, a belief recorded now or a belief error is not that (Keel r7 F12)
+            changed = decision or (beliefs and (beliefs["recorded"] or beliefs["errors"]))
+            notices = "\nStatus: " + ("note already stored and verified" if changed else "already stored (verified, nothing changed)")
         notices += f"\nAuto-filled: {', '.join(filled)}" if filled else ""
         if decision == "captured":
             notices += "\nDecision: captured" + (" (the observation was missing and is written now)" if repaired else "")
         elif decision:
             notices += f"\nDecision capture {decision}; repeat this call to retry"
         # Belief lines come last, and only when beliefs were given.
-        beliefs = result.get("beliefs")
         if beliefs is not None:
             notices += f"\nBeliefs: recorded {beliefs['recorded']}"
             if beliefs.get("already_recorded"):
