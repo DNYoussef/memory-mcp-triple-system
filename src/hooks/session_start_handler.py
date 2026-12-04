@@ -18,9 +18,15 @@ try:  # imported as the src.hooks package (tests, tools)
 except ImportError:  # run as a script from the flat installed folder (the hook entries)
     import owner_client as oc
 
-START = time.monotonic()  # main() takes it again; this value serves importers that call the helpers directly
-TIMEOUT_S = 10.0  # context_retrieve only; every other owner read uses oc.READ_TIMEOUT_S (5 s)
-BUDGET_S = 13.0  # all owner reads of this hook, from process start; the entry allows 15 s
+START = (
+    time.monotonic()
+)  # main() takes it again; this value serves importers that call the helpers directly
+TIMEOUT_S = (
+    10.0  # context_retrieve only; every other owner read uses oc.READ_TIMEOUT_S (5 s)
+)
+BUDGET_S = (
+    13.0  # all owner reads of this hook, from process start; the entry allows 15 s
+)
 AGENT = "countersign"  # set once by main() from the payload: keel for Codex
 
 
@@ -30,7 +36,9 @@ def _get_beads_ready_tasks(limit: int = 3) -> str:
     if timeout < 1:
         return ""
     try:
-        text = oc.call("beads_ready_tasks", {"limit": limit, "brief": True}, AGENT, timeout)
+        text = oc.call(
+            "beads_ready_tasks", {"limit": limit, "brief": True}, AGENT, timeout
+        )
     except oc.OwnerError as e:
         oc.note(f"session start: beads not read ({str(e)[:120]})")
         return ""
@@ -41,8 +49,10 @@ def _pending_note() -> list:
     waiting, held = oc.pending()
     if not (waiting or held):
         return []
-    return [f"_Hook spool: {waiting} observations not yet stored; {held} batches held after an unknown outcome "
-            f"(see {oc.STATE / 'held.log'})._"]
+    return [
+        f"_Hook spool: {waiting} observations not yet stored; {held} batches held after an unknown outcome "
+        f"(see {oc.STATE / 'held.log'})._"
+    ]
 
 
 def build_context_block(prior: str, project: str) -> str:
@@ -97,13 +107,22 @@ def main():
     project = os.path.basename(payload.get("cwd") or os.getcwd())
     AGENT = oc.agent_for(payload)
     try:
-        prior = oc.call("context_retrieve", {"query": f"session summary {project}", "limit": 3,
-                                             "mode": "execution"}, AGENT, TIMEOUT_S)
+        prior = oc.call(
+            "context_retrieve",
+            {"query": f"session summary {project}", "limit": 3, "mode": "execution"},
+            AGENT,
+            TIMEOUT_S,
+        )
         context = build_context_block(prior, project)
-    except oc.OwnerError as e:  # the owner did not answer: no second read, the session goes on
+    except (
+        oc.OwnerError
+    ) as e:  # the owner did not answer: no second read, the session goes on
         oc.note(f"session start: owner not read ({str(e)[:160]})")
-        context = "\n\n".join([f"# Memory Context [{project}]"] + _pending_note()
-                              + [f"# Memory Store: DOWN ({e.kind})"])
+        context = "\n\n".join(
+            [f"# Memory Context [{project}]"]
+            + _pending_note()
+            + [f"# Memory Store: DOWN ({e.kind})"]
+        )
     _emit_context(context, payload)
     if oc.pending()[0]:
         oc.spawn_submitter()

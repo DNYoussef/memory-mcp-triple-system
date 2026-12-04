@@ -186,7 +186,9 @@ def main():
         result = strip_private(str(raw_result))
         is_error = "error" in result.lower()[:200]
     tool_input = payload.get("tool_input", {})
-    tool_input = _redact_structured(tool_input) if isinstance(tool_input, (dict, list)) else {}
+    tool_input = (
+        _redact_structured(tool_input) if isinstance(tool_input, (dict, list)) else {}
+    )
 
     try:
         now = oc.now_iso()
@@ -194,17 +196,30 @@ def main():
             marker = oc.get(session_id, "marker")
             if marker:
                 oc.put(session_id, f"recall-{marker}", "1")
-        edit_ok = tool_name in EDIT_TOOLS and not (isinstance(raw_result, dict) and is_error)
+        edit_ok = tool_name in EDIT_TOOLS and not (
+            isinstance(raw_result, dict) and is_error
+        )
         if edit_ok:
             oc.put(session_id, "last_edit_at", now)
         elif tool_name in MEMORY_STORE_TOOLS and _memory_store_succeeded(payload):
             oc.put(session_id, "last_save_at", now)
-        oc.spool(session_id, {
-            "ts": now, "session": session_id, "agent": oc.agent_for(payload),
-            "project": os.path.basename(payload.get("cwd") or os.getcwd()), "tool": tool_name,
-            "input": json.dumps(tool_input, ensure_ascii=True)[:300], "result": result[:200], "error": is_error,
-            "file": tool_input.get("file_path", "") if isinstance(tool_input, dict) else "", "edit": edit_ok,
-        })
+        oc.spool(
+            session_id,
+            {
+                "ts": now,
+                "session": session_id,
+                "agent": oc.agent_for(payload),
+                "project": os.path.basename(payload.get("cwd") or os.getcwd()),
+                "tool": tool_name,
+                "input": json.dumps(tool_input, ensure_ascii=True)[:300],
+                "result": result[:200],
+                "error": is_error,
+                "file": tool_input.get("file_path", "")
+                if isinstance(tool_input, dict)
+                else "",
+                "edit": edit_ok,
+            },
+        )
     except OSError as exc:  # never block the client; say so once on stderr
         oc.note(f"post_tool: hook-state write failed ({type(exc).__name__})")
 

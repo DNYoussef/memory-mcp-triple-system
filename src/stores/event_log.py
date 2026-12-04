@@ -118,7 +118,11 @@ class EventLog:
             return False
 
     def log_event_once(
-        self, event_id: str, event_type: EventType, data: Dict[str, Any], timestamp: datetime
+        self,
+        event_id: str,
+        event_type: EventType,
+        data: Dict[str, Any],
+        timestamp: datetime,
     ) -> None:
         """1C: one row per logical event, keyed by a stable id; a repeat is a no-op. Raises on failure."""
         conn = self._get_connection()

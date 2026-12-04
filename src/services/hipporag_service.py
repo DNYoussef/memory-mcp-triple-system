@@ -276,7 +276,12 @@ class HippoRagService:
         return self._match_entities_to_nodes(candidates)
 
     def retrieve_from_task(
-        self, bead: Any, indexer: Any, project: Any = None, max_hops: int = 1, top_k: int = 20
+        self,
+        bead: Any,
+        indexer: Any,
+        project: Any = None,
+        max_hops: int = 1,
+        top_k: int = 20,
     ) -> Dict[str, Any]:
         """Memories of one task (oracle-v2 CONTRACT, task recall), read-only.
 
@@ -284,18 +289,30 @@ class HippoRagService:
         call). From the seeds' entities, follow entity->entity relations up to max_hops, collect the memories
         that mention any reached entity, keep the eligible ones (exact project membership; project=None means
         every project), THEN cut to top_k. Text and tags come from the vector store, never from the graph.
-        status: ok, degraded (a seed has no graph node; direct memories are still returned) or invalid."""
+        status: ok, degraded (a seed has no graph node; direct memories are still returned) or invalid.
+        """
         from ..stores.idem_v2 import project_labels, reply_metadata, valid_bead
 
         def bad_project(value: Any) -> bool:
-            return value is not None and (not isinstance(value, str) or not value.strip()
-                                          or any(ord(c) < 32 or ord(c) == 127 for c in value))
+            return value is not None and (
+                not isinstance(value, str)
+                or not value.strip()
+                or any(ord(c) < 32 or ord(c) == 127 for c in value)
+            )
 
         def count(value: Any, low: int, high: int) -> bool:
-            return isinstance(value, int) and not isinstance(value, bool) and low <= value <= high
+            return (
+                isinstance(value, int)
+                and not isinstance(value, bool)
+                and low <= value <= high
+            )
 
-        if (not valid_bead(bead) or bad_project(project) or not count(max_hops, 0, MAX_TASK_HOPS)
-                or not count(top_k, 1, MAX_TASK_RESULTS)):
+        if (
+            not valid_bead(bead)
+            or bad_project(project)
+            or not count(max_hops, 0, MAX_TASK_HOPS)
+            or not count(top_k, 1, MAX_TASK_RESULTS)
+        ):
             return {"status": "invalid", "results": [], "seed_ids": []}
 
         def eligible(meta: Dict[str, Any]) -> bool:
@@ -303,15 +320,23 @@ class HippoRagService:
 
         include = ["documents", "metadatas"]
         got = indexer.collection.get(where={"bead": bead}, include=include)
-        rows = {cid: (text, meta or {}) for cid, text, meta in zip(got["ids"], got["documents"], got["metadatas"])
-                if eligible(meta or {})}
+        rows = {
+            cid: (text, meta or {})
+            for cid, text, meta in zip(got["ids"], got["documents"], got["metadatas"])
+            if eligible(meta or {})
+        }
         seeds = sorted(rows)
         graph = self.graph_service.get_graph()
         degraded = any(cid not in graph for cid in seeds)
 
         def entities_of(nodes) -> set:
-            return {t for n in nodes if n in graph for t in graph.successors(n)
-                    if graph.nodes[t].get("type") == "entity"}
+            return {
+                t
+                for n in nodes
+                if n in graph
+                for t in graph.successors(n)
+                if graph.nodes[t].get("type") == "entity"
+            }
 
         hop = {e: 0 for e in entities_of(seeds)}
         frontier = set(hop)
@@ -327,16 +352,31 @@ class HippoRagService:
                     reached[cid] = min(distance, reached.get(cid, distance))
         if reached:
             more = indexer.collection.get(ids=sorted(reached), include=include)
-            for cid, text, meta in zip(more["ids"], more["documents"], more["metadatas"]):
+            for cid, text, meta in zip(
+                more["ids"], more["documents"], more["metadatas"]
+            ):
                 if eligible(meta or {}):
                     rows[cid] = (text, meta or {})
         # seeds score 1; a memory found through an entity d edges away from a seed's entity scores 1/(d + 2)
-        scored = sorted(((1.0 if cid in seeds else 1.0 / (reached[cid] + 2), cid) for cid in rows),
-                        key=lambda item: (-item[0], item[1]))
+        scored = sorted(
+            ((1.0 if cid in seeds else 1.0 / (reached[cid] + 2), cid) for cid in rows),
+            key=lambda item: (-item[0], item[1]),
+        )
         # P3: eligible() decided on the stored labels above; the reply shows the caller's project form
-        results = [{"chunk_id": cid, "text": rows[cid][0], "score": score, "metadata": reply_metadata(rows[cid][1])}
-                   for score, cid in scored[:top_k]]
-        return {"status": "degraded" if degraded else "ok", "results": results, "seed_ids": seeds}
+        results = [
+            {
+                "chunk_id": cid,
+                "text": rows[cid][0],
+                "score": score,
+                "metadata": reply_metadata(rows[cid][1]),
+            }
+            for score, cid in scored[:top_k]
+        ]
+        return {
+            "status": "degraded" if degraded else "ok",
+            "results": results,
+            "seed_ids": seeds,
+        }
 
     def retrieve_multi_hop(
         self, query: str, max_hops: int = 3, top_k: int = 5

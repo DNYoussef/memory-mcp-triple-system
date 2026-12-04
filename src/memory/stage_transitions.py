@@ -35,6 +35,7 @@ def _oldest_first(ids, metadatas, field: str, limit: Optional[int], failed=()):
         if ids[i] in rank:
             return (1, rank[ids[i]], ids[i])
         return (0, (metadatas[i] or {}).get(field) or 0, ids[i])
+
     return sorted(range(len(ids)), key=key)[:limit]
 
 
@@ -55,7 +56,9 @@ class StageTransitionsMixin:
         """This stage's failed ids, least recently failed first. Entries whose ids are no longer candidates are
         dropped first, so the record never holds more than the current backlog."""
         live = set(candidates)
-        for key in [k for k in self._lifecycle_failed if k[0] == stage and k[1] not in live]:
+        for key in [
+            k for k in self._lifecycle_failed if k[0] == stage and k[1] not in live
+        ]:
             del self._lifecycle_failed[key]
         return [cid for s, cid in self._lifecycle_failed if s == stage]
 
@@ -68,7 +71,9 @@ class StageTransitionsMixin:
         self._lifecycle_failed.pop((stage, chunk_id), None)
 
     @guarded_mutation
-    def demote_stale_chunks(self, threshold_days: Optional[int] = None, limit: Optional[int] = None) -> int:
+    def demote_stale_chunks(
+        self, threshold_days: Optional[int] = None, limit: Optional[int] = None
+    ) -> int:
         """
         Demote chunks not accessed in N days.
 
@@ -110,7 +115,9 @@ class StageTransitionsMixin:
 
         metadatas = stale_chunks.get("metadatas", []) or [{}] * len(chunk_ids)
         demoted = 0
-        for idx in _oldest_first(chunk_ids, metadatas, "last_accessed_ts", limit, failed):
+        for idx in _oldest_first(
+            chunk_ids, metadatas, "last_accessed_ts", limit, failed
+        ):
             chunk_id = chunk_ids[idx]
             self._attempting("active", chunk_id)
             try:
@@ -148,7 +155,9 @@ class StageTransitionsMixin:
         return demoted
 
     @guarded_mutation
-    def archive_demoted_chunks(self, threshold_days: Optional[int] = None, limit: Optional[int] = None) -> int:
+    def archive_demoted_chunks(
+        self, threshold_days: Optional[int] = None, limit: Optional[int] = None
+    ) -> int:
         """
         Archive chunks demoted for N days.
 
@@ -164,7 +173,9 @@ class StageTransitionsMixin:
         _check_limit(limit)
         threshold = threshold_days or self.archive_threshold
         old_chunks = self._query_old_demoted(threshold)
-        if old_chunks is None:  # Keel F3: the query failed; prune nothing (only a successful query names candidates)
+        if (
+            old_chunks is None
+        ):  # Keel F3: the query failed; prune nothing (only a successful query names candidates)
             return 0
         ids = old_chunks.get("ids") or []
         failed = self._failed_order("demoted", ids)
@@ -175,8 +186,11 @@ class StageTransitionsMixin:
 
         metadatas = old_chunks.get("metadatas") or [{}] * len(ids)
         order = _oldest_first(ids, metadatas, "demoted_at_ts", limit, failed)
-        old_chunks = {"ids": [ids[i] for i in order], "documents": [old_chunks["documents"][i] for i in order],
-                      "metadatas": [metadatas[i] for i in order]}
+        old_chunks = {
+            "ids": [ids[i] for i in order],
+            "documents": [old_chunks["documents"][i] for i in order],
+            "metadatas": [metadatas[i] for i in order],
+        }
         archived_count = self._archive_chunks_batch(old_chunks)
 
         logger.info(
@@ -225,9 +239,18 @@ class StageTransitionsMixin:
             if idem_v2.is_v2(chunk_id):
                 # 1C: a v2 archive keeps the FULL text (rehydration re-embeds exactly what was stored), one key
                 try:
-                    self._v2_transact("archive", {chunk_id: None},
-                                      {f"archived:{chunk_id}": {"text": full_text, "metadata": metadata}},
-                                      self._v2_lineage(chunk_id, metadata, "archived"), [metadata])
+                    self._v2_transact(
+                        "archive",
+                        {chunk_id: None},
+                        {
+                            f"archived:{chunk_id}": {
+                                "text": full_text,
+                                "metadata": metadata,
+                            }
+                        },
+                        self._v2_lineage(chunk_id, metadata, "archived"),
+                        [metadata],
+                    )
                     self._succeeded("demoted", chunk_id)
                     archived_count += 1
                 except Exception as e:
@@ -313,7 +336,9 @@ class StageTransitionsMixin:
                 # K5: one read of the source; a missing or unreadable summary moves nothing
                 summary = self.kv_store.get(f"archived:{chunk_id}")
                 if summary is None:
-                    logger.error(f"Not moving chunk {chunk_id} to rehydratable: archived summary unreadable")
+                    logger.error(
+                        f"Not moving chunk {chunk_id} to rehydratable: archived summary unreadable"
+                    )
                     continue
                 self.kv_store.set(f"rehydratable:{chunk_id}", summary)
                 self.kv_store.set(f"rehydratable:{chunk_id}:metadata", metadata_str)
@@ -324,15 +349,21 @@ class StageTransitionsMixin:
                     self.kv_store, f"rehydratable:{chunk_id}:metadata", metadata_str
                 )
                 if problem:
-                    logger.error(f"Not moving chunk {chunk_id} to rehydratable: {problem}")
+                    logger.error(
+                        f"Not moving chunk {chunk_id} to rehydratable: {problem}"
+                    )
                     continue
                 self.kv_store.delete(f"archived:{chunk_id}")
                 self.kv_store.delete(f"archived:{chunk_id}:metadata")
                 problem = durable_ack.kv_problem(
                     self.kv_store, f"archived:{chunk_id}", None
-                ) or durable_ack.kv_problem(self.kv_store, f"archived:{chunk_id}:metadata", None)
+                ) or durable_ack.kv_problem(
+                    self.kv_store, f"archived:{chunk_id}:metadata", None
+                )
                 if problem:
-                    logger.error(f"Chunk {chunk_id} is rehydratable but archived keys remain: {problem}")
+                    logger.error(
+                        f"Chunk {chunk_id} is rehydratable but archived keys remain: {problem}"
+                    )
                     continue
                 rehydratable_count += 1
 
@@ -343,26 +374,48 @@ class StageTransitionsMixin:
         return rehydratable_count
 
     # ---------------------------------------------------------- 1C: v2 rows (journaled, with lineage)
-    def _v2_restage(self, chunk_id: str, operation: str, state: str, metadata: Dict) -> None:
+    def _v2_restage(
+        self, chunk_id: str, operation: str, state: str, metadata: Dict
+    ) -> None:
         """Change a v2 row's lifecycle metadata in place (its vector and text are unchanged). A survivor's
-        originals keep their 'consolidated' lineage (F4); the stage lives on the survivor row."""
+        originals keep their 'consolidated' lineage (F4); the stage lives on the survivor row.
+        """
         row = self._v2_row(chunk_id)
         metadata = {**row["metadata"], **metadata}
-        self._v2_transact(operation, {chunk_id: {"text": row["text"], "metadata": metadata,
-                                                 "embedding": row["embedding"]}},
-                          {}, self._v2_lineage(chunk_id, metadata, state), [metadata])
+        self._v2_transact(
+            operation,
+            {
+                chunk_id: {
+                    "text": row["text"],
+                    "metadata": metadata,
+                    "embedding": row["embedding"],
+                }
+            },
+            {},
+            self._v2_lineage(chunk_id, metadata, state),
+            [metadata],
+        )
 
     def _v2_make_rehydratable(self, chunk_id: str, threshold: int) -> int:
         try:
-            held = self._idem.kv_json(f"archived:{chunk_id}") if self._idem is not None else None
+            held = (
+                self._idem.kv_json(f"archived:{chunk_id}")
+                if self._idem is not None
+                else None
+            )
             archived_at_ts = (held or {}).get("metadata", {}).get("archived_at_ts")
             if archived_at_ts is None:
                 return 0
             cutoff = (datetime.utcnow() - timedelta(days=threshold)).timestamp()
             if float(archived_at_ts) >= cutoff:
                 return 0
-            self._v2_transact("cold", {}, {f"rehydratable:{chunk_id}": held, f"archived:{chunk_id}": None},
-                              self._v2_lineage(chunk_id, held["metadata"], "rehydratable"), [held["metadata"]])
+            self._v2_transact(
+                "cold",
+                {},
+                {f"rehydratable:{chunk_id}": held, f"archived:{chunk_id}": None},
+                self._v2_lineage(chunk_id, held["metadata"], "rehydratable"),
+                [held["metadata"]],
+            )
             return 1
         except Exception as e:
             logger.error(f"Not moving v2 chunk {chunk_id} to rehydratable: {e}")
@@ -372,14 +425,17 @@ class StageTransitionsMixin:
     @guarded_mutation
     def _idem_rehydrate(self, original_id: str) -> bool:
         """Bring an archived or rehydratable v2 chunk back as an active row, embedded under the ACTIVE generation
-        from the full text its KV representation holds (CONTRACT generation sidecars). Raises on failure."""
+        from the full text its KV representation holds (CONTRACT generation sidecars). Raises on failure.
+        """
         if self._idem is None:
             raise RuntimeError("v2 rehydration needs a receipt directory")
         mark = self._idem.marker(original_id)
         state = mark["state"] if mark else None
         if state not in idem_v2.KV_STATES:
             raise ValueError(f"{original_id} is not archived (lineage state {state})")
-        target = mark.get("via", original_id)  # F4: an original merged into a survivor comes back as the survivor
+        target = mark.get(
+            "via", original_id
+        )  # F4: an original merged into a survivor comes back as the survivor
         held = self._idem.kv_json(f"{state}:{target}")
         if held is None:
             raise ValueError(f"{original_id}: {state} representation {target} missing")
@@ -387,10 +443,20 @@ class StageTransitionsMixin:
         now = datetime.utcnow()
         metadata = dict(held["metadata"])
         metadata.pop("score_multiplier", None)
-        metadata.update(stage="active", last_accessed=now.isoformat(), last_accessed_ts=now.timestamp(),
-                        rehydrated_at=now.isoformat(), rehydrated_at_ts=now.timestamp())
-        self._v2_transact("rehydrate", {target: {"text": held["text"], "metadata": metadata, "embedding": vector}},
-                          {f"{state}:{target}": None}, self._v2_lineage(target, metadata, "active"), [metadata])
+        metadata.update(
+            stage="active",
+            last_accessed=now.isoformat(),
+            last_accessed_ts=now.timestamp(),
+            rehydrated_at=now.isoformat(),
+            rehydrated_at_ts=now.timestamp(),
+        )
+        self._v2_transact(
+            "rehydrate",
+            {target: {"text": held["text"], "metadata": metadata, "embedding": vector}},
+            {f"{state}:{target}": None},
+            self._v2_lineage(target, metadata, "active"),
+            [metadata],
+        )
         return True
 
     @staticmethod

@@ -908,7 +908,9 @@ class BeliefStore:
         """Call inside the entry's own batch, after its last write, so the
         receipt commits or rolls back with the entry's assertions and edges."""
         with self.batch() as c:
-            c.execute("INSERT INTO belief_receipts(note, idx) VALUES(?, ?)", (note, idx))
+            c.execute(
+                "INSERT INTO belief_receipts(note, idx) VALUES(?, ?)", (note, idx)
+            )
 
     def mentions(self, name: str) -> List[Tuple[str, int, int]]:
         return sorted(

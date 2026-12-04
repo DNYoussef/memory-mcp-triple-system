@@ -230,7 +230,9 @@ class NexusSearchTool:
             logger.info("EntityService initialized for graph population")
         except Exception as e:
             self.entity_service_error = f"{type(e).__name__}: {e}"
-            logger.error(f"EntityService init failed (stores refused until restart): {self.entity_service_error}")
+            logger.error(
+                f"EntityService init failed (stores refused until restart): {self.entity_service_error}"
+            )
             self.entity_service = None
 
         # K8: a graph load fault leaves HippoRAG unavailable until restart, but it must not disable graph features:
@@ -433,7 +435,8 @@ class NexusSearchTool:
         """Execute search and return request-local degraded tiers.
 
         paging (1D, only from calls that use them): filters (metadata_filter) and offset. The vector-only
-        fallback applies the same filter, so a degraded search never widens to unfiltered results."""
+        fallback applies the same filter, so a degraded search never widens to unfiltered results.
+        """
         try:
             self.graph_service.ensure_loaded()
             if self.nexus_processor:
@@ -448,12 +451,24 @@ class NexusSearchTool:
             from ..nexus.metadata_filter import eligible_ids
 
             filters = paging.get("filters")
-            ids = None if filters is None else eligible_ids(self.vector_search_tool.indexer, filters)
+            ids = (
+                None
+                if filters is None
+                else eligible_ids(self.vector_search_tool.indexer, filters)
+            )
             paging = {"ids": ids, "offset": paging.get("offset", 0)}
-        return self.vector_search_tool.execute(query, limit, **paging), ["bayesian", "hipporag"]
+        return self.vector_search_tool.execute(query, limit, **paging), [
+            "bayesian",
+            "hipporag",
+        ]
 
     def _execute_nexus(
-        self, query: str, mode: str, limit: int, filters: Optional[Dict[str, str]] = None, offset: int = 0
+        self,
+        query: str,
+        mode: str,
+        limit: int,
+        filters: Optional[Dict[str, str]] = None,
+        offset: int = 0,
     ) -> tuple[List[Dict[str, Any]], List[str]]:
         """Execute via NexusProcessor and format results."""
         only = {} if filters is None else {"filters": filters}
@@ -462,7 +477,7 @@ class NexusSearchTool:
         )
 
         all_results = nexus_result["core"] + nexus_result["extended"]
-        limited_results = all_results[offset:offset + limit]
+        limited_results = all_results[offset : offset + limit]
 
         formatted = []
         for result in limited_results:

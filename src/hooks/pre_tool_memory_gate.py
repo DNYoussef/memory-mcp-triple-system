@@ -49,7 +49,11 @@ def main() -> None:
     if not session_id or payload.get("tool_name") not in EDIT_TOOLS:
         return
     marker = oc.get(session_id, "marker")
-    if not marker or oc.get(session_id, f"recall-{marker}") or oc.get(session_id, f"nudge-{marker}"):
+    if (
+        not marker
+        or oc.get(session_id, f"recall-{marker}")
+        or oc.get(session_id, f"nudge-{marker}")
+    ):
         return
     try:
         oc.put(session_id, f"nudge-{marker}", "1")

@@ -60,11 +60,15 @@ class ConsolidationMixin:
 
     def _get_active_chunks(self) -> Optional[Dict]:
         """Get all active chunks with embeddings. A failed read raises (Chroma flake lane: it used to be logged and
-        reported as "0 consolidated", hiding chromadb's "Nothing found on disk" reader error)."""
-        active_chunks = chroma_read(self.vector_indexer, lambda c: c.get(
-            where={"stage": "active"},
-            include=["documents", "embeddings", "metadatas"],
-        ))
+        reported as "0 consolidated", hiding chromadb's "Nothing found on disk" reader error).
+        """
+        active_chunks = chroma_read(
+            self.vector_indexer,
+            lambda c: c.get(
+                where={"stage": "active"},
+                include=["documents", "embeddings", "metadatas"],
+            ),
+        )
 
         chunk_ids = active_chunks.get("ids", [])
         if len(chunk_ids) < 2:
@@ -145,18 +149,34 @@ class ConsolidationMixin:
             # 1C: one journaled transaction. The survivor lists every original it now holds (both rows' members,
             # so a repeated merge loses none) and every original's lineage points at it.
             members = {**self._v2_members(id1, meta1), **self._v2_members(id2, meta2)}
-            merged_metadata["v2_members"] = idem_v2.canonical(dict(sorted(members.items())))
+            merged_metadata["v2_members"] = idem_v2.canonical(
+                dict(sorted(members.items()))
+            )
             vector = self._v2_document_vector(merged_text)
             self._v2_transact(
                 "consolidate",
-                {id1: {"text": merged_text, "metadata": merged_metadata, "embedding": vector}, id2: None},
+                {
+                    id1: {
+                        "text": merged_text,
+                        "metadata": merged_metadata,
+                        "embedding": vector,
+                    },
+                    id2: None,
+                },
                 # every merged-away original names the CURRENT survivor (a record from an earlier merge is replaced)
-                {f"consolidated:{cid}": {"survivor": id1, "text_sha256": idem_v2.sha256(merged_text)}
-                 for cid in sorted((set(members) | {id2}) - {id1})},
+                {
+                    f"consolidated:{cid}": {
+                        "survivor": id1,
+                        "text_sha256": idem_v2.sha256(merged_text),
+                    }
+                    for cid in sorted((set(members) | {id2}) - {id1})
+                },
                 {cid: idem_v2.marker(cid, "consolidated", [id1]) for cid in members},
                 [meta1, meta2, merged_metadata],
             )
-            logger.debug(f"Consolidated {id2} into {id1} (similarity: {similarity:.2f})")
+            logger.debug(
+                f"Consolidated {id2} into {id1} (similarity: {similarity:.2f})"
+            )
             return
         # 1A: the merged text always gets its own vector from the shared embedder, checked before the write
         merged_embedding = self._embed_text(merged_text)
@@ -171,7 +191,10 @@ class ConsolidationMixin:
         )
         # K5: the second row is deleted only after the merged row reads back exactly
         problem = durable_ack.update_problem(
-            self.vector_indexer, [id1], documents=[merged_text], metadatas=[merged_metadata]
+            self.vector_indexer,
+            [id1],
+            documents=[merged_text],
+            metadatas=[merged_metadata],
         )
         if problem:
             raise durable_ack.Unverified(problem)

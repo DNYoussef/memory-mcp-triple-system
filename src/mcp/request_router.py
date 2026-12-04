@@ -177,7 +177,11 @@ def handle_vector_search(
     if problem:
         return _text_result(problem, True)
     # 1D: only a call that uses a filter or an offset passes them (old calls are unchanged)
-    paging = {"filters": filters, "offset": offset} if filters or arguments.get("offset") is not None else {}
+    paging = (
+        {"filters": filters, "offset": offset}
+        if filters or arguments.get("offset") is not None
+        else {}
+    )
 
     tool.kv_store.set("session:last_query_mode", mode)
     tool.kv_store.set("session:last_query_limit", str(limit))
@@ -200,12 +204,14 @@ def handle_vector_search(
     formatter = _format_result_compact if detail == "compact" else _format_result_full
     content = [formatter(idx, r) for idx, r in enumerate(results, 1)]
     if paging and not results:
-        content.append({"type": "text", "text": metadata_filter.empty_reason(filters, offset)})
+        content.append(
+            {"type": "text", "text": metadata_filter.empty_reason(filters, offset)}
+        )
     fault = _graph_load_error(tool)
     if fault:
-        content.insert(0, {
-            "type": "text", "text": f"GRAPH FAULT (vector-only results): {fault}"
-        })
+        content.insert(
+            0, {"type": "text", "text": f"GRAPH FAULT (vector-only results): {fault}"}
+        )
 
     return {
         "content": content,
@@ -251,7 +257,9 @@ def handle_memory_store(
         generated = {k: v for k, v in enriched_metadata.items() if k not in metadata}
 
         ingestion = _get_ingestion_service(tool)
-        result = ingestion.ingest(text=text, metadata=metadata, source="stdio", generated=generated)
+        result = ingestion.ingest(
+            text=text, metadata=metadata, source="stdio", generated=generated
+        )
         if not result.get("success"):
             return {
                 "content": [
@@ -271,17 +279,27 @@ def handle_memory_store(
         chunk_info = f"Chunks: {', '.join(result.get('chunk_ids', []))}"
         decision = _capture_decision(text, metadata, filled, result, tool)
         repeat = result.get("status") == "already_stored"
-        repaired = repeat and decision == "captured"  # the note was in, its decision observation was not
+        repaired = (
+            repeat and decision == "captured"
+        )  # the note was in, its decision observation was not
         beliefs = result.get("beliefs")
         notices = ""
         if repeat:
             # "nothing changed" only when neither the capture nor the belief record did or tried anything: a
             # repair, a failed capture, a belief recorded now or a belief error is not that (Keel r7 F12)
-            changed = decision or (beliefs and (beliefs["recorded"] or beliefs["errors"]))
-            notices = "\nStatus: " + ("note already stored and verified" if changed else "already stored (verified, nothing changed)")
+            changed = decision or (
+                beliefs and (beliefs["recorded"] or beliefs["errors"])
+            )
+            notices = "\nStatus: " + (
+                "note already stored and verified"
+                if changed
+                else "already stored (verified, nothing changed)"
+            )
         notices += f"\nAuto-filled: {', '.join(filled)}" if filled else ""
         if decision == "captured":
-            notices += "\nDecision: captured" + (" (the observation was missing and is written now)" if repaired else "")
+            notices += "\nDecision: captured" + (
+                " (the observation was missing and is written now)" if repaired else ""
+            )
         elif decision:
             notices += f"\nDecision capture {decision}; repeat this call to retry"
         # Belief lines come last, and only when beliefs were given.
@@ -320,31 +338,47 @@ def _capture_decision(text, metadata, filled, result, tool) -> str:
     itself says whether a row was written. Only fields built here are kept, each one redacted; no caller key is
     stored. Previews are cut to 200 characters; a project label is never cut, because it is matched exactly.
     A failure never fails the store.
-    Returns "" (not a decision, or the row is there), "captured", or "failed (<error type>)"."""
+    Returns "" (not a decision, or the row is there), "captured", or "failed (<error type>)".
+    """
     if str(metadata.get("type", "")).lower() != "decision":
         return ""
     try:
-        from ..hooks.post_tool_handler import _redact_structured, strip_private  # the hooks' secret patterns
+        from ..hooks.post_tool_handler import (
+            _redact_structured,
+            strip_private,
+        )  # the hooks' secret patterns
         from ..models.observation_types import Observation, ObservationType
 
         def clean(value) -> str:
-            return strip_private(value) if isinstance(value, str) else str(_redact_structured(value))
+            return (
+                strip_private(value)
+                if isinstance(value, str)
+                else str(_redact_structured(value))
+            )
 
         note, store = result["chunk_ids"][0], tool.kv_store
         project = (result.get("metadata") or {}).get("project")
-        projects = [clean(p) for p in (project if isinstance(project, list) else [project]) if p is not None]
+        projects = [
+            clean(p)
+            for p in (project if isinstance(project, list) else [project])
+            if p is not None
+        ]
         obs = Observation(
             observation_id=f"decision:{note}",
             session_id=note,
             obs_type=ObservationType.DECISION,
             tool_name="memory_store",
             content=f"decision: {clean(text)[:200]}",
-            metadata={"projects": projects},  # KVStore.get_observations matches a project against this list
+            metadata={
+                "projects": projects
+            },  # KVStore.get_observations matches a project against this list
             project=projects[0] if projects else "",
         )
         if "why" not in filled and metadata.get("why"):
             obs.why = clean(metadata["why"])[:200]
-        if not store.add_observation(obs.to_dict()):  # this note's row is already there, and stays as it is
+        if not store.add_observation(
+            obs.to_dict()
+        ):  # this note's row is already there, and stays as it is
             return ""
         if not store.get_observations(session_id=note, obs_type="decision", limit=1):
             raise RuntimeError("the row was not found after the write")
@@ -357,7 +391,8 @@ def _capture_decision(text, metadata, filled, result, tool) -> str:
 def _recorded_project(result: Dict[str, Any]) -> str:
     """The project the ingestion service recorded for this note. Contract: result is an ingest reply, whose project is
     already in the caller's form (P3, idem_v2.reply_metadata), so it is never decoded again (Keel r1 F1): one label
-    verbatim, even one that looks like JSON; several comma-joined. Raw stored rows never come here."""
+    verbatim, even one that looks like JSON; several comma-joined. Raw stored rows never come here.
+    """
     project = (result.get("metadata") or {}).get("project")
     return ",".join(map(str, project)) if isinstance(project, list) else str(project)
 
@@ -411,10 +446,12 @@ def handle_graph_query(
 
         content = []
         if "degraded" in locals():
-            content.append({
-                "type": "text",
-                "text": "GRAPH ENGINE UNAVAILABLE (vector fallback results)",
-            })
+            content.append(
+                {
+                    "type": "text",
+                    "text": "GRAPH ENGINE UNAVAILABLE (vector fallback results)",
+                }
+            )
         elif not results:
             content.append({"type": "text", "text": "No graph results"})
         for idx, result in enumerate(results, 1):
@@ -509,12 +546,16 @@ def handle_hipporag_retrieve(
             }
         ]
         if "degraded" in locals():
-            content.append({
-                "type": "text",
-                "text": "HIPPORAG UNAVAILABLE (vector fallback results)",
-            })
+            content.append(
+                {
+                    "type": "text",
+                    "text": "HIPPORAG UNAVAILABLE (vector fallback results)",
+                }
+            )
 
-        if entity_result.get("isError"):  # K7: say that seed extraction failed instead of dropping it
+        if entity_result.get(
+            "isError"
+        ):  # K7: say that seed extraction failed instead of dropping it
             content.append(entity_result["content"][0])
         # The seed entities retrieval actually used (not the raw NER output).
         seeds = getattr(results[0], "entities", None) if results else None
@@ -554,13 +595,24 @@ def _task_recall(arguments: Dict[str, Any], tool: "NexusSearchTool") -> Dict[str
     bead, project = arguments.get("bead"), arguments.get("project")
     max_hops, limit = arguments.get("max_hops", 1), arguments.get("limit", 10)
     if bead is None:
-        return _text_result("invalid task recall: project and max_hops need bead (a task id)", True)
-    fault = _graph_load_error(tool)  # K8: a faulted graph is named, not hidden behind a missing service
+        return _text_result(
+            "invalid task recall: project and max_hops need bead (a task id)", True
+        )
+    fault = _graph_load_error(
+        tool
+    )  # K8: a faulted graph is named, not hidden behind a missing service
     if fault or getattr(tool, "hipporag_service", None) is None:
-        return _text_result(f"Task recall unavailable: {fault or 'HippoRAG service not initialized'}", True)
+        return _text_result(
+            f"Task recall unavailable: {fault or 'HippoRAG service not initialized'}",
+            True,
+        )
     try:
         got = tool.hipporag_service.retrieve_from_task(
-            bead, tool.vector_search_tool.indexer, project=project, max_hops=max_hops, top_k=limit
+            bead,
+            tool.vector_search_tool.indexer,
+            project=project,
+            max_hops=max_hops,
+            top_k=limit,
         )
     except Exception as e:
         return _text_result(f"HippoRAG error: {e}", True)
@@ -573,23 +625,47 @@ def _task_recall(arguments: Dict[str, Any], tool: "NexusSearchTool") -> Dict[str
         )
     seeds, results = set(got["seed_ids"]), got["results"]
     scope = f"project {project}" if project is not None else "all projects"
-    content = [{"type": "text", "text": f"=== Task recall: {bead} ({scope}, max_hops={max_hops}) ===\n"}]
+    content = [
+        {
+            "type": "text",
+            "text": f"=== Task recall: {bead} ({scope}, max_hops={max_hops}) ===\n",
+        }
+    ]
     if not seeds:
-        content.append({"type": "text", "text": f"No memories are tagged with task {bead} in {scope}."})
+        content.append(
+            {
+                "type": "text",
+                "text": f"No memories are tagged with task {bead} in {scope}.",
+            }
+        )
     elif len(results) < limit and all(r["chunk_id"] in seeds for r in results):
-        content.append({"type": "text", "text": (
-            "Multi-hop found no other memories: no other eligible memory mentions an entity that the task's "
-            "memories mention.")})
+        content.append(
+            {
+                "type": "text",
+                "text": (
+                    "Multi-hop found no other memories: no other eligible memory mentions an entity that the task's "
+                    "memories mention."
+                ),
+            }
+        )
     if got["status"] == "degraded":
-        content.append({"type": "text", "text": (
-            "DEGRADED: a task memory has no graph node, so multi-hop from it was not possible; "
-            "the task's own memories are still listed.")})
+        content.append(
+            {
+                "type": "text",
+                "text": (
+                    "DEGRADED: a task memory has no graph node, so multi-hop from it was not possible; "
+                    "the task's own memories are still listed."
+                ),
+            }
+        )
     for idx, r in enumerate(results, 1):
         tier = "task" if r["chunk_id"] in seeds else "hipporag"
-        content.append({
-            "type": "text",
-            "text": f"\nResult {idx} [{tier}] (score: {r['score']:.4f}):\n{str(r['text'])[:300]}...\n",
-        })
+        content.append(
+            {
+                "type": "text",
+                "text": f"\nResult {idx} [{tier}] (score: {r['score']:.4f}):\n{str(r['text'])[:300]}...\n",
+            }
+        )
     return {
         "content": content,
         "isError": False,
@@ -665,9 +741,14 @@ def handle_lifecycle_status(
     fault = _graph_load_error(tool)
     if fault:
         stats = {**stats, "graph": {"status": "faulted", "error": fault}}
-    entity_fault = getattr(tool, "entity_service_error", None)  # K8 r3: stores are refused while it lasts
+    entity_fault = getattr(
+        tool, "entity_service_error", None
+    )  # K8 r3: stores are refused while it lasts
     if entity_fault:
-        stats = {**stats, "entity_extraction": {"status": "faulted", "error": entity_fault}}
+        stats = {
+            **stats,
+            "entity_extraction": {"status": "faulted", "error": entity_fault},
+        }
     # Belief counts (PLAN-B section 5.2), read-only. A failure here is reported
     # in the field and never breaks the lifecycle stats.
     from datetime import timezone
@@ -679,7 +760,9 @@ def handle_lifecycle_status(
     except Exception as exc:
         logger.error(f"Belief counts failed: {exc}")
         beliefs = {"error": f"belief counts failed: {exc}"}
-    return _text_result(json.dumps({**stats, "beliefs": beliefs}), bool(stats.get("error")))
+    return _text_result(
+        json.dumps({**stats, "beliefs": beliefs}), bool(stats.get("error"))
+    )
 
 
 def handle_find_holes(
@@ -887,9 +970,13 @@ def handle_unified_search(
     )
 
     combined = nexus_result.get("core", []) + nexus_result.get("extended", [])
-    limited = combined[offset:offset + limit]
+    limited = combined[offset : offset + limit]
     degraded = nexus_result.get("degraded_tiers", [])
-    reason = metadata_filter.empty_reason(filters, offset) if paging and not limited else None
+    reason = (
+        metadata_filter.empty_reason(filters, offset)
+        if paging and not limited
+        else None
+    )
 
     if detail == "compact":
         content = []
@@ -925,7 +1012,11 @@ def handle_unified_search(
         "mode": mode,
     }
     if paging:
-        body.update(filter=filters or {}, offset=offset, filter_matched=nexus_result.get("filter_matched"))
+        body.update(
+            filter=filters or {},
+            offset=offset,
+            filter_matched=nexus_result.get("filter_matched"),
+        )
         if reason:
             body["reason"] = reason
     return {
@@ -1081,7 +1172,9 @@ def handle_beads_query_tasks(
     assignee = arguments.get("assignee")
     limit = arguments.get("limit", 20)
     # 1D: label/parent are passed only when given, so the unchanged call passes no new keyword
-    extra = {k: arguments[k] for k in ("label", "parent") if arguments.get(k) is not None}
+    extra = {
+        k: arguments[k] for k in ("label", "parent") if arguments.get(k) is not None
+    }
 
     try:
         tasks = _run_coroutine_sync(
@@ -1226,7 +1319,9 @@ def handle_kv_get(arguments: Dict[str, Any], tool: "NexusSearchTool") -> Dict[st
         return _text_result("kv_get requires a non-empty 'key'", True)
     try:
         found, value = tool.kv_store.lookup(key)
-    except Exception as e:  # a failed read is an error, never "not found" and never empty
+    except (
+        Exception
+    ) as e:  # a failed read is an error, never "not found" and never empty
         logger.error(f"kv_get read failed for key '{key}': {e}")
         # the database's own message, ASCII-escaped and bounded: it is a diagnostic, not data
         detail = str(e).encode("ascii", "backslashreplace").decode()[:200]
@@ -1236,13 +1331,17 @@ def handle_kv_get(arguments: Dict[str, Any], tool: "NexusSearchTool") -> Dict[st
         )
     if not found:
         return _text_result(KV_NOT_FOUND, False)
-    if not isinstance(value, str):  # NULL in an old schema, or a BLOB: not a value this tool can return
+    if not isinstance(
+        value, str
+    ):  # NULL in an old schema, or a BLOB: not a value this tool can return
         return _text_result(
-            f"kv_get READ FAILED: the stored value is not text ({type(value).__name__}).", True
+            f"kv_get READ FAILED: the stored value is not text ({type(value).__name__}).",
+            True,
         )
     if value == KV_NOT_FOUND:
         return _text_result(
-            "kv_get READ FAILED: the stored value equals the reserved not-found text.", True
+            "kv_get READ FAILED: the stored value equals the reserved not-found text.",
+            True,
         )
     return _text_result(value, False)
 
@@ -1254,7 +1353,9 @@ def handle_kv_set(arguments: Dict[str, Any], tool: "NexusSearchTool") -> Dict[st
         return _text_result("kv_set requires a non-empty 'key'", True)
     value = arguments.get("value", "")
     if value == KV_NOT_FOUND:
-        return _text_result("kv_set refuses the reserved not-found text as a value", True)
+        return _text_result(
+            "kv_set refuses the reserved not-found text as a value", True
+        )
     ok = tool.kv_store.set(key, value, ttl=arguments.get("ttl"))
     problem = durable_ack.kv_problem(tool.kv_store, key, value) if ok else None  # K5
     if problem:
@@ -1270,7 +1371,9 @@ def handle_kv_delete(
     if not key:
         return _text_result("kv_delete requires a non-empty 'key'", True)
     deleted = tool.kv_store.delete(key)
-    problem = durable_ack.kv_problem(tool.kv_store, key, None)  # K5: the key must be gone
+    problem = durable_ack.kv_problem(
+        tool.kv_store, key, None
+    )  # K5: the key must be gone
     if problem:
         return _text_result(problem, True)
     return _text_result("deleted" if deleted else "not found", False)
@@ -1373,7 +1476,11 @@ def handle_call_tool(
             trace.error_type = "system_error"
         from ..stores.durable_ack import resolve_data_root
 
-        trace.log(db_path=str(resolve_data_root(tool.config.get("storage")) / "query_traces.db"))
+        trace.log(
+            db_path=str(
+                resolve_data_root(tool.config.get("storage")) / "query_traces.db"
+            )
+        )
     except Exception as exc:
         logger.warning(f"query-trace log failed: {exc}")
     return result

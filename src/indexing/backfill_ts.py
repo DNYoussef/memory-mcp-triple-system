@@ -14,7 +14,9 @@ def main(argv):
     for name in argv or ["memory_chunks"]:
         indexer = VectorIndexer(collection_name=name)
         # No collection (backend missing or unopened) is a failure, not "0 rows repaired".
-        repaired = -1 if indexer.collection is None else indexer._backfill_legacy_metadata()
+        repaired = (
+            -1 if indexer.collection is None else indexer._backfill_legacy_metadata()
+        )
         print(f"{name}: {'FAILED' if repaired < 0 else f'{repaired} rows repaired'}")
         failed += repaired < 0
     print("BACKFILL-OK" if not failed else "BACKFILL-FAILED")

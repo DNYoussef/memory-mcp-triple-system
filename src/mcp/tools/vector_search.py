@@ -10,7 +10,12 @@ from loguru import logger
 
 from ...chunking.semantic_chunker import SemanticChunker
 from ...indexing.embedding_pipeline import QUERY, EmbeddingPipeline, get_embedder
-from ...indexing.vector_indexer import VectorIndexer, chroma_read, cosine_distance_scale, resolve_persist_dir
+from ...indexing.vector_indexer import (
+    VectorIndexer,
+    chroma_read,
+    cosine_distance_scale,
+    resolve_persist_dir,
+)
 from ...nexus.metadata_filter import MAX_LIMIT, MAX_OFFSET
 from ...stores.idem_v2 import reply_metadata
 
@@ -118,7 +123,11 @@ class VectorSearchTool:
         return services
 
     def execute(
-        self, query: str, limit: int = 5, ids: Optional[List[str]] = None, offset: Optional[int] = None
+        self,
+        query: str,
+        limit: int = 5,
+        ids: Optional[List[str]] = None,
+        offset: Optional[int] = None,
     ) -> List[Dict[str, Any]]:
         """
         Execute vector search.
@@ -148,9 +157,12 @@ class VectorSearchTool:
         only = {} if ids is None else {"ids": list(ids)}
         pool = limit if offset is None else MAX_OFFSET + MAX_LIMIT
         wanted = pool if ids is None else min(pool, len(ids))
-        search_results = chroma_read(self.indexer, lambda c: c.query(
-            query_embeddings=[query_embedding.tolist()], n_results=wanted, **only
-        ))
+        search_results = chroma_read(
+            self.indexer,
+            lambda c: c.query(
+                query_embeddings=[query_embedding.tolist()], n_results=wanted, **only
+            ),
+        )
 
         # Format results (ChromaDB returns dict with lists)
         results = []
@@ -158,7 +170,9 @@ class VectorSearchTool:
             for i in range(len(search_results["ids"][0])):
                 metadata = search_results["metadatas"][0][i]
                 # cosine distance (1 - cosine) whatever the collection's space (1C r3: a migrated generation may be l2)
-                distance = search_results["distances"][0][i] * cosine_distance_scale(self.indexer.collection)
+                distance = search_results["distances"][0][i] * cosine_distance_scale(
+                    self.indexer.collection
+                )
                 similarity = max(0.0, min(1.0, 1.0 - distance))
 
                 results.append(
@@ -167,14 +181,16 @@ class VectorSearchTool:
                         "file_path": metadata.get("file_path", ""),
                         "chunk_index": metadata.get("chunk_index", 0),
                         "score": similarity,
-                        "metadata": reply_metadata({  # P3: the caller's project form, not the stored array
-                            k: v
-                            for k, v in metadata.items()
-                            if k not in ["file_path", "chunk_index"]
-                        }),
+                        "metadata": reply_metadata(
+                            {  # P3: the caller's project form, not the stored array
+                                k: v
+                                for k, v in metadata.items()
+                                if k not in ["file_path", "chunk_index"]
+                            }
+                        ),
                     }
                 )
 
         logger.info(f"Found {len(results)} results")
         start = offset or 0
-        return results[start:start + limit]
+        return results[start : start + limit]

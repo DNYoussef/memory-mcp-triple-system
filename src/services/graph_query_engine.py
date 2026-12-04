@@ -39,11 +39,14 @@ def _normalize_phrase(text: str) -> str:
 def _one_graph(method):
     """Run a public query against one graph: the service's graph when the outermost query began. Every helper and
     PPR (its cache signature included) reads that same object through self.graph, so a consolidation swap during
-    the query cannot mix generations; the next query reads the then live graph. Nested public calls reuse it."""
+    the query cannot mix generations; the next query reads the then live graph. Nested public calls reuse it.
+    """
+
     @functools.wraps(method)
     def run(self, *args, **kwargs):
         with self.one_graph():
             return method(self, *args, **kwargs)
+
     return run
 
 
@@ -112,7 +115,8 @@ class GraphQueryEngine(PPRAlgorithmsMixin):
     @contextlib.contextmanager
     def one_graph(self):
         """Pin, for this thread, the service's live graph across everything inside the block (a compound request of
-        several queries); yields it. Inside an outer pin it reuses that graph; the outermost block releases it."""
+        several queries); yields it. Inside an outer pin it reuses that graph; the outermost block releases it.
+        """
         if self._pin.graph is not None:
             yield self._pin.graph
             return
@@ -174,7 +178,10 @@ class GraphQueryEngine(PPRAlgorithmsMixin):
 
     @_one_graph
     def rank_chunks_by_ppr(
-        self, ppr_scores: Dict[str, float], top_k: int = 10, eligible: Optional[set] = None
+        self,
+        ppr_scores: Dict[str, float],
+        top_k: int = 10,
+        eligible: Optional[set] = None,
     ) -> List[Tuple[str, float]]:
         """
         Rank chunks by aggregated PPR scores.
@@ -200,7 +207,9 @@ class GraphQueryEngine(PPRAlgorithmsMixin):
             node_data = self.graph.nodes[node_id]
 
             # Only process chunk nodes
-            if node_data.get("type") != "chunk" or (eligible is not None and node_id not in eligible):
+            if node_data.get("type") != "chunk" or (
+                eligible is not None and node_id not in eligible
+            ):
                 continue
 
             # Get entities mentioned in chunk
@@ -522,7 +531,11 @@ class GraphQueryEngine(PPRAlgorithmsMixin):
 
     @_one_graph
     def retrieve_multi_hop(
-        self, query: str, max_hops: int = 3, top_k: int = 5, eligible: Optional[set] = None
+        self,
+        query: str,
+        max_hops: int = 3,
+        top_k: int = 5,
+        eligible: Optional[set] = None,
     ) -> List[Dict[str, Any]]:
         """
         Graph retrieval: phrase-matched seeds, PPR, and chunk ranking.
@@ -556,7 +569,9 @@ class GraphQueryEngine(PPRAlgorithmsMixin):
                 return []
 
             # 4. Rank chunks by aggregated PPR scores
-            ranked_chunks = self.rank_chunks_by_ppr(ppr_scores, top_k=top_k, eligible=eligible)
+            ranked_chunks = self.rank_chunks_by_ppr(
+                ppr_scores, top_k=top_k, eligible=eligible
+            )
 
             # 4. Format results with text and metadata
             results = []

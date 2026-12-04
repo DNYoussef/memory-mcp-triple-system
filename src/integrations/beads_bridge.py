@@ -26,8 +26,15 @@ def _filter_value(name: str, value: Any) -> str:
     """One bd filter value. Refused: non-strings, empty, longer than MAX_FILTER_CHARS, a leading '-' (bd would
     read a flag), whitespace (the cache key joins argv with spaces), ',' (bd splits label lists on it) and
     control characters including DEL."""
-    if (not isinstance(value, str) or not value or len(value) > MAX_FILTER_CHARS or value.startswith("-")
-            or any(ch.isspace() or ch == "," or ord(ch) < 32 or ord(ch) == 127 for ch in value)):
+    if (
+        not isinstance(value, str)
+        or not value
+        or len(value) > MAX_FILTER_CHARS
+        or value.startswith("-")
+        or any(
+            ch.isspace() or ch == "," or ord(ch) < 32 or ord(ch) == 127 for ch in value
+        )
+    ):
         raise ValueError(
             f"invalid {name} {value!r}: must be a non-empty string of at most {MAX_FILTER_CHARS} characters "
             "without a leading '-', whitespace, ',' or control characters"
@@ -41,7 +48,9 @@ def filter_args(label: Any = None, parent: Any = None) -> List[str]:
     if label is not None:
         labels = [label] if isinstance(label, str) else label
         if not isinstance(labels, list) or not labels or len(labels) > MAX_LABELS:
-            raise ValueError(f"invalid label: must be a string or a list of 1 to {MAX_LABELS} strings")
+            raise ValueError(
+                f"invalid label: must be a string or a list of 1 to {MAX_LABELS} strings"
+            )
         for item in labels:
             args.extend(["--label", _filter_value("label", item)])
     if parent is not None:
@@ -161,7 +170,9 @@ class BeadComment:
         created = _parse_datetime(data.get("created_at"))
         return cls(
             author=data.get("author"),
-            body=data.get("body") or data.get("text") or "",  # bd 0.47 names the field "text"
+            body=data.get("body")
+            or data.get("text")
+            or "",  # bd 0.47 names the field "text"
             created_at=created,
         )
 
@@ -261,8 +272,17 @@ class BeadsBridge:
         data = await self._run_cached(cmd, cache_key=f"task:{task_id}")
         # bd show --json returns a list of matching issues, not a bare object.
         if isinstance(data, list):
-            data = next((item for item in data if isinstance(item, dict) and item.get("id") == task_id), None)
-        if not isinstance(data, dict) or data.get("id") != task_id:  # must BE the requested id string
+            data = next(
+                (
+                    item
+                    for item in data
+                    if isinstance(item, dict) and item.get("id") == task_id
+                ),
+                None,
+            )
+        if (
+            not isinstance(data, dict) or data.get("id") != task_id
+        ):  # must BE the requested id string
             return BeadTask.empty(task_id)
         return BeadTask.from_dict(data)
 
