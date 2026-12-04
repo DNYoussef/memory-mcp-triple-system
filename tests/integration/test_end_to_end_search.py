@@ -20,6 +20,8 @@ from src.indexing.embedding_pipeline import (  # noqa: E402
     get_embedder,
 )
 
+pytestmark = pytest.mark.requires_cuda  # loads the pinned embedder (tests/conftest.py)
+
 
 class TestEndToEndVectorSearch:
     """Integration tests for complete vector search workflow with ChromaDB."""
@@ -118,10 +120,6 @@ Second section with different semantic content about embeddings.
         NASA Rule 10: 30 LOC
         """
         from src.mcp.tools.vector_search import VectorSearchTool
-
-        # check_services() below reports a missing embedder as "unavailable" instead of raising. Reach the pinned
-        # embedder first, so that without CUDA its own error decides (tests/conftest.py skips on it).
-        get_embedder()
 
         config = {
             "embeddings": {"model": PIN_MODEL},

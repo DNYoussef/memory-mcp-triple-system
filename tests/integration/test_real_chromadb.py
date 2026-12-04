@@ -5,8 +5,12 @@ Tests vector operations with real ChromaDB instead of mocks.
 import sys
 from pathlib import Path
 
+import pytest
+
 sys.path.insert(0, str(Path(__file__).parent.parent.parent))
 from src.indexing.embedding_pipeline import DOCUMENT, PIN_MODEL, QUERY  # noqa: E402
+
+pytestmark = pytest.mark.requires_cuda  # loads the pinned embedder (tests/conftest.py)
 
 
 class TestVectorIndexerRealChromaDB:

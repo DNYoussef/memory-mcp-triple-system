@@ -22,32 +22,20 @@ sys.path.insert(0, str(tests_path))
 pytest_plugins = ["fixtures.real_services"]
 
 
-def _skip_without_cuda(outcome):
-    """The pinned embedder has no CPU fallback (1A), so on a machine without CUDA a test that reaches it cannot
-    run. It is skipped by the error the product itself raises, not by a list of test names kept here. With CUDA
-    present the same error is a failure, as before."""
-    exc = outcome.excinfo
-    if exc is None:
+def pytest_collection_modifyitems(config, items):
+    """Tests marked requires_cuda load the pinned embedder, which has no CPU fallback (1A). Without CUDA they are
+    skipped by that mark and by nothing else: an unmarked test that meets a device error fails on every machine, so
+    a wrong device configuration cannot pass as missing hardware."""
+    marked = [item for item in items if item.get_closest_marker("requires_cuda")]
+    if not marked:
         return
-    from src.indexing.embedding_pipeline import EmbeddingDeviceError
+    import torch
 
-    if isinstance(exc[1], EmbeddingDeviceError):
-        import torch
-
-        if not torch.cuda.is_available():
-            outcome.force_exception(
-                pytest.skip.Exception("pinned embedder needs CUDA (no CPU fallback)")
-            )
-
-
-@pytest.hookimpl(hookwrapper=True)
-def pytest_runtest_setup(item):
-    _skip_without_cuda((yield))
-
-
-@pytest.hookimpl(hookwrapper=True)
-def pytest_runtest_call(item):
-    _skip_without_cuda((yield))
+    if torch.cuda.is_available():
+        return
+    skip = pytest.mark.skip(reason="pinned embedder needs CUDA (no CPU fallback)")
+    for item in marked:
+        item.add_marker(skip)
 
 
 @pytest.fixture(scope="session", autouse=True)

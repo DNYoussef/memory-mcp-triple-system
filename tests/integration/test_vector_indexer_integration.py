@@ -12,6 +12,8 @@ import shutil
 from src.indexing.embedding_pipeline import DOCUMENT, QUERY, get_embedder
 from src.indexing.vector_indexer import VectorIndexer
 
+pytestmark = pytest.mark.requires_cuda  # loads the pinned embedder (tests/conftest.py)
+
 
 @pytest.fixture(scope="module")
 def embedder():

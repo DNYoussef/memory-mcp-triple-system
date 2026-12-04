@@ -24,6 +24,8 @@ from src.belief_web.solver import CLAMP_L, logit, sigmoid
 from src.mcp.request_router import handle_bayesian_inference
 from tests.unit.v2_store import pin_clock, v2_service
 
+pytestmark = pytest.mark.requires_cuda  # loads the pinned embedder (tests/conftest.py)
+
 T15 = "2026-10-14T15:00:00Z"
 PILOT, RAILWAY = "guardspine.paid_pilot.exists", "guardspine.railway.incident"
 PILOT_QUERY = "Do we have any paid pilots for GuardSpine yet?"
