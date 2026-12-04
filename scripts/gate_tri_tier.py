@@ -21,7 +21,11 @@ REINFORCE = [
 ]
 
 # One fused search must be answerable by all three tiers: the words find the note by meaning (vector), the
-# name is a graph entity (graph) and a network variable (Bayesian).
+# name is a graph entity (graph) and a network variable (Bayesian). The name is written as the notes write it
+# and as a person would type it. Measured 2026-12-04: with the node's own spelling ("wilhelmina zebra-quasar
+# reactor") the search path's Bayesian engine answers; with the name as written here it is asked for
+# "Wilhelmina", which is not a node, and the tier is reported degraded. Which of the two acceptance asks for is
+# the owner's decision; until it is made the gate asks the harder one.
 FUSED_QUERY = "Wilhelmina Ashgrove zebra-quasar reactor"
 GRAPH_QUERY = "Wilhelmina Ashgrove triplecheck"
 ENTITY_NODES = {"wilhelmina_ashgrove", "wilhelmina", "ashgrove"}  # the node names the handler tries for the name
@@ -37,29 +41,33 @@ def _number(x):
     return isinstance(x, (int, float)) and not isinstance(x, bool)
 
 
-def _posterior(reply):
-    """The distributions for the stored entity in a successful bayesian_inference reply. The handler answers
-    with the JSON text {"results": {variable: {"probabilities": {state: p}, "entropy": e}}, "evidence": ...,
-    "timeout": false}. Returned: {variable: probabilities} for each variable that is one of the entity's node
-    names and whose probabilities are numbers between 0 and 1 that sum to 1. Empty for an error reply, for a
-    timeout, for text that is not that JSON, and for a result without such an entry."""
-    if reply.get("isError"):
-        return {}
-    try:
-        body = json.loads(reply["content"][0]["text"])
-        results = body["results"]
-    except (KeyError, IndexError, TypeError, ValueError):
-        return {}
-    if not isinstance(results, dict) or body.get("timeout"):
+def _distributions(answer):
+    """The distributions for the stored entity in a Bayesian answer, as the engine gives it and as the
+    bayesian_inference handler passes it on: {"results": {variable: {"probabilities": {state: p}, "entropy": e}},
+    "evidence": ..., "timeout": false}. Returned: {variable: probabilities} for each variable that is one of the
+    entity's node names and whose probabilities are numbers between 0 and 1 that sum to 1. Empty for no answer,
+    for a timeout and for an answer without such an entry."""
+    if not isinstance(answer, dict) or answer.get("timeout") or not isinstance(answer.get("results"), dict):
         return {}
 
     def is_distribution(d):
         return (isinstance(d, dict) and len(d) > 0 and all(_number(p) and 0 <= p <= 1 for p in d.values())
                 and abs(sum(d.values()) - 1.0) < 1e-6)
 
-    found = {var: r.get("probabilities") for var, r in results.items() if isinstance(r, dict)}
+    found = {var: r.get("probabilities") for var, r in answer["results"].items() if isinstance(r, dict)}
     return {var: d for var, d in found.items()
             if str(var).lower().replace(" ", "_") in ENTITY_NODES and is_distribution(d)}
+
+
+def _posterior(reply):
+    """_distributions of a successful bayesian_inference reply. Empty for an error reply and for text that is
+    not the JSON answer."""
+    if reply.get("isError"):
+        return {}
+    try:
+        return _distributions(json.loads(reply["content"][0]["text"]))
+    except (KeyError, IndexError, TypeError, ValueError):
+        return {}
 
 
 def _canary_row(reply):
@@ -93,6 +101,10 @@ def _hermetic():
     os.environ["CHROMA_PERSIST_DIR"] = os.path.join(d, "chroma")
     # Hostile ambient default: the source constructor must explicitly opt out.
     os.environ["ANONYMIZED_TELEMETRY"] = "True"
+    # The search path builds its Bayesian network once, when the first fused search creates the processor, in a
+    # background thread. Whether that first search already sees it is a race; the product's own switch makes
+    # the build synchronous, so the gate's answer does not depend on thread timing.
+    os.environ["MEMORY_MCP_SYNC_BAYESIAN"] = "1"
     return d
 
 def main():
@@ -138,7 +150,18 @@ def main():
 
         # (1) fusion: one search, and the reply itself says which tiers found the canary note and that none
         # was degraded. The canary anywhere in the reply used to count, so the vector tier alone passed.
-        fused = call("unified_search", {"query": FUSED_QUERY, "limit": 5})
+        # An empty degraded list only says that no tier reported a failure, so the Bayesian tier is also WATCHED:
+        # the search path's own engine must be asked during this search and must answer with a posterior.
+        # (The processor is created here, after the stores, as a first search would create it.)
+        engine = tool.nexus_processor.probabilistic_query_engine
+        answers, ask = [], engine.query_conditional
+
+        def watched(*args, **kwargs):
+            answers.append(ask(*args, **kwargs))
+            return answers[-1]
+
+        with patch.object(engine, "query_conditional", watched):
+            fused = call("unified_search", {"query": FUSED_QUERY, "limit": 5})
         row = _canary_row(fused)
         if row is None:
             failures.append(f"fusion: no result of a successful unified_search holds the canary {CANARY}")
@@ -147,6 +170,9 @@ def main():
                 failures.append(f"fusion: the vector tier did not find the canary note: {row.get('source_tiers')}")
             if not _found_by(row, "hipporag", "graph_score"):
                 failures.append(f"fusion: the graph tier did not find the canary note: {row.get('source_tiers')}")
+        if not any(_distributions(answer) for answer in answers):
+            failures.append("fusion: the Bayesian engine gave no posterior for the stored entity during the fused "
+                            f"search ({len(answers)} answers)")
         if fused.get("degraded_tiers") != []:
             failures.append(f"fusion: unified_search reports degraded tiers {fused.get('degraded_tiers')!r}; "
                             "the three tiers did not all take part")
@@ -180,7 +206,8 @@ def main():
         if "hipporag" not in (dead_fused.get("degraded_tiers") or []):
             failures.append("graph tier killed, and unified_search does not report it degraded: "
                             f"{dead_fused.get('degraded_tiers')!r}")
-        if dead_row is None:
+        if (dead_row is None or not _found_by(dead_row, "vector", "vector_score")
+                or "vector" in (dead_fused.get("degraded_tiers") or [])):
             failures.append("graph tier killed, and fusion no longer returns the canary from the vector tier")
         elif "hipporag" in (dead_row.get("source_tiers") or []) or dead_row.get("graph_score") != 0:
             failures.append("graph tier killed, and fusion still credits it for the canary note: "
