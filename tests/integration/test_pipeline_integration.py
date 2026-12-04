@@ -14,9 +14,9 @@ from src.nexus.processor import NexusProcessor
 
 
 def _make_embedding_mock():
-    """Create embedding pipeline mock returning N orthogonal embeddings."""
+    """Create embedding pipeline mock returning N orthogonal embeddings (the callers name a prompt, 1A)."""
     pipeline = Mock()
-    pipeline.encode.side_effect = lambda texts: [
+    pipeline.encode.side_effect = lambda texts, prompt_name=None: [
         [1.0 if j == i else 0.0 for j in range(max(len(texts), 3))]
         for i in range(len(texts))
     ]

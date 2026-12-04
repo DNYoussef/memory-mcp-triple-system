@@ -115,6 +115,10 @@ Second section with different semantic content about embeddings.
         """
         from src.mcp.tools.vector_search import VectorSearchTool
 
+        # check_services() below reports a missing embedder as "unavailable" instead of raising. Reach the pinned
+        # embedder first, so that without CUDA its own error decides (tests/conftest.py skips on it).
+        get_embedder()
+
         config = {
             "embeddings": {"model": PIN_MODEL},
             "storage": {

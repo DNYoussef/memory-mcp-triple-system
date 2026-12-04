@@ -110,13 +110,17 @@ def real_embedding_pipeline():
 
 
 @pytest.fixture
-def real_vector_indexer(temp_data_dir: Path):
+def real_vector_indexer(temp_data_dir: Path, monkeypatch):
     """
     Real VectorIndexer with ephemeral ChromaDB collection.
     """
     from src.indexing.vector_indexer import VectorIndexer
 
-    persist_dir = temp_data_dir / "vector_test"
+    # One store per process (1C): an explicit Chroma folder must be the configured one. For the life of the test
+    # its temp folder is the data directory, and the indexer opens that directory's chroma folder.
+    monkeypatch.setenv("MEMORY_MCP_DATA_DIR", str(temp_data_dir))
+    monkeypatch.delenv("CHROMA_PERSIST_DIR", raising=False)
+    persist_dir = temp_data_dir / "chroma"
     persist_dir.mkdir(parents=True, exist_ok=True)
 
     indexer = VectorIndexer(

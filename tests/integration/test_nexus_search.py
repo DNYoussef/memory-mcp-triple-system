@@ -80,9 +80,11 @@ class TestNexusProcessorInit:
         assert processor.confidence_threshold == 0.3
 
     def test_init_dedup_threshold(self):
-        """Processor should use 0.95 default dedup threshold."""
+        """Processor should use the embedding pipeline's dedup threshold by default."""
+        from src.indexing.embedding_pipeline import DEDUP_THRESHOLD
+
         processor = NexusProcessor()
-        assert processor.dedup_threshold == 0.95
+        assert processor.dedup_threshold == DEDUP_THRESHOLD == 0.973
 
 
 class TestRecallStep:

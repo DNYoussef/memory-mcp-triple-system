@@ -126,7 +126,7 @@ class TestVectorSearchToolRealChromaDB:
             "embeddings": {"model": PIN_MODEL},
             "storage": {
                 "vector_db": {
-                    "persist_directory": str(temp_data_dir / "vector_test"),
+                    "persist_directory": str(temp_data_dir / "chroma"),
                     "collection_name": "test_collection",
                 }
             },

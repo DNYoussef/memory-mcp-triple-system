@@ -22,6 +22,34 @@ sys.path.insert(0, str(tests_path))
 pytest_plugins = ["fixtures.real_services"]
 
 
+def _skip_without_cuda(outcome):
+    """The pinned embedder has no CPU fallback (1A), so on a machine without CUDA a test that reaches it cannot
+    run. It is skipped by the error the product itself raises, not by a list of test names kept here. With CUDA
+    present the same error is a failure, as before."""
+    exc = outcome.excinfo
+    if exc is None:
+        return
+    from src.indexing.embedding_pipeline import EmbeddingDeviceError
+
+    if isinstance(exc[1], EmbeddingDeviceError):
+        import torch
+
+        if not torch.cuda.is_available():
+            outcome.force_exception(
+                pytest.skip.Exception("pinned embedder needs CUDA (no CPU fallback)")
+            )
+
+
+@pytest.hookimpl(hookwrapper=True)
+def pytest_runtest_setup(item):
+    _skip_without_cuda((yield))
+
+
+@pytest.hookimpl(hookwrapper=True)
+def pytest_runtest_call(item):
+    _skip_without_cuda((yield))
+
+
 @pytest.fixture(scope="session", autouse=True)
 def _isolate_data_dir():
     """Point the default data dir at a writable temp location when the env
