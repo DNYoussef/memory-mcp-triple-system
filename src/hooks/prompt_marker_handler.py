@@ -23,7 +23,9 @@ def main() -> None:
     try:
         oc.put(session_id, "marker", secrets.token_hex(8))
     except OSError as exc:
-        oc.note(f"prompt marker not written ({type(exc).__name__}); the edit gate stays open this prompt")
+        oc.note(
+            f"prompt marker not written ({type(exc).__name__}); the edit gate stays open this prompt"
+        )
 
 
 if __name__ == "__main__":

@@ -25,7 +25,8 @@ COVARIANCE = "diag"
 def _reg_covar(X) -> float:
     """Variance floor = 1/dim, the per-dimension variance of a unit vector. The sklearn default (1e-6) lets a
     one-sample diagonal component collapse, so BIC kept adding clusters on small inputs (5 samples at 768-d:
-    k=4, ARI 0.29; with 1/dim: k=2, ARI 1.0; 45 samples: k=3, ARI 1.0 either way; probes/probe_regcovar.py)."""
+    k=4, ARI 0.29; with 1/dim: k=2, ARI 1.0; 45 samples: k=3, ARI 1.0 either way; probes/probe_regcovar.py).
+    """
     return 1.0 / X.shape[1]
 
 

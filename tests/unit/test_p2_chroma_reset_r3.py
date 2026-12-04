@@ -15,8 +15,18 @@ import pytest
 from chromadb.api.models.Collection import Collection
 from chromadb.errors import InternalError
 
-from src.indexing.vector_indexer import READER_MARK, ChromaReaderBroken, VectorIndexer, db_retry
-from tests.unit.test_1c_r2 import META, NOTES, env, make  # noqa: F401  (env and make are fixtures)
+from src.indexing.vector_indexer import (
+    READER_MARK,
+    ChromaReaderBroken,
+    VectorIndexer,
+    db_retry,
+)
+from tests.unit.test_1c_r2 import (
+    META,
+    NOTES,
+    env,  # noqa: F401  (fixture)
+    make,  # noqa: F401  (fixture)
+)
 from tests.unit.test_p2_chroma_reset import broken  # noqa: F401  (fixture)
 
 FLAKE = "Error creating hnsw segment reader: Nothing found on disk"
@@ -36,8 +46,11 @@ def failing_query(monkeypatch, errors):
 
 # ---------------------------------------------------------------- R2-F1: read() is the one retry authority
 
+
 @pytest.mark.parametrize("method", ["search_similar", "search"])
-def test_an_unrelated_first_read_error_is_raised_once_and_unchanged(make, monkeypatch, method):
+def test_an_unrelated_first_read_error_is_raised_once_and_unchanged(
+    make, monkeypatch, method
+):
     ix = make()._indexer
     monkeypatch.setattr(ix, "check_query", lambda v: None)
     error = InternalError("unrelated first read failure")
@@ -49,7 +62,9 @@ def test_an_unrelated_first_read_error_is_raised_once_and_unchanged(make, monkey
 
 
 @pytest.mark.parametrize("method", ["search_similar", "search"])
-def test_the_reader_error_gets_exactly_one_retry_through_the_public_searches(make, monkeypatch, method):
+def test_the_reader_error_gets_exactly_one_retry_through_the_public_searches(
+    make, monkeypatch, method
+):
     ix = make()._indexer
     monkeypatch.setattr(ix, "check_query", lambda v: None)
     calls = failing_query(monkeypatch, [InternalError(FLAKE)])
@@ -80,19 +95,25 @@ def test_db_retry_replays_only_a_sqlite_lock_error():
 
     with pytest.raises(InternalError) as caught:
         unrelated()
-    assert caught.value is error and len(calls) == 1, f"DB-RETRY-REPLAYED-UNRELATED: {len(calls)} attempts"
+    assert (
+        caught.value is error and len(calls) == 1
+    ), f"DB-RETRY-REPLAYED-UNRELATED: {len(calls)} attempts"
 
 
 def test_a_lock_error_on_a_search_is_retried_by_one_decorator_only(make, monkeypatch):
     ix = make()._indexer
     monkeypatch.setattr(ix, "check_query", lambda v: None)
-    calls = failing_query(monkeypatch, [InternalError("error returned from database: (code: 5) database is locked")])
+    calls = failing_query(
+        monkeypatch,
+        [InternalError("error returned from database: (code: 5) database is locked")],
+    )
     with pytest.raises(InternalError, match="database is locked"):
         ix.search([1.0, 0.0], top_k=1)
     assert len(calls) == 3, f"STACKED-RETRY: {len(calls)} attempts"
 
 
 # ---------------------------------------------------------------- R2-F2: a stale indexer is reopened first
+
 
 @pytest.fixture
 def opens(monkeypatch):
@@ -145,10 +166,14 @@ def test_after_a_failed_terminal_reopen_the_next_read_has_its_full_retry(make, o
 
     assert ix.read(next_read)["ids"] == []
     assert stale[0] is False, "NEXT-CALL-TOUCHED-STOPPED-BACKEND"
-    assert stale == [False, False] and seen[0] is not seen[1], f"NEXT-CALL-LOST-READ-RETRY: {len(seen)} attempts"
+    assert (
+        stale == [False, False] and seen[0] is not seen[1]
+    ), f"NEXT-CALL-LOST-READ-RETRY: {len(seen)} attempts"
 
 
-def test_a_stale_indexer_whose_reopen_fails_again_is_uncertain_without_reading(make, opens):
+def test_a_stale_indexer_whose_reopen_fails_again_is_uncertain_without_reading(
+    make, opens
+):
     ix = make()._indexer
     leave_stale(ix, opens)
     opens.fail = {opens.count + 1}
@@ -161,18 +186,28 @@ def test_a_stale_indexer_whose_reopen_fails_again_is_uncertain_without_reading(m
     with pytest.raises(ChromaReaderBroken, match=READER_MARK):
         ix.read(next_read)
     assert seen == [], "READ-ON-A-STOPPED-BACKEND"
-    assert ix.read(next_read)["ids"] == [] and len(seen) == 1  # the call after that opens its own backend
+    assert (
+        ix.read(next_read)["ids"] == [] and len(seen) == 1
+    )  # the call after that opens its own backend
     assert not ix._replaced(ix.collection)
 
 
-def test_refresh_left_stale_keeps_the_journal_until_a_call_reopens_and_settles(make, env, broken, opens, monkeypatch):
+def test_refresh_left_stale_keeps_the_journal_until_a_call_reopens_and_settles(
+    make, env, broken, opens, monkeypatch
+):
     from src.stores import idem_v2
 
     svc = make()
     assert svc.ingest(NOTES[0], dict(META))["status"] == "stored"
-    life, journal, real = svc._lifecycle_manager, env / "lifecycle-v2" / "pending.json", idem_v2.IdemStore.refresh
+    life, journal, real = (
+        svc._lifecycle_manager,
+        env / "lifecycle-v2" / "pending.json",
+        idem_v2.IdemStore.refresh,
+    )
 
-    def refresh(self, *args, **kw):  # journal on disk; every vector read fails and the terminal reopen fails
+    def refresh(
+        self, *args, **kw
+    ):  # journal on disk; every vector read fails and the terminal reopen fails
         broken.always = True
         opens.fail = {opens.count + 2}
         return real(self, *args, **kw)
@@ -183,7 +218,9 @@ def test_refresh_left_stale_keeps_the_journal_until_a_call_reopens_and_settles(m
     assert journal.exists()
     monkeypatch.setattr(idem_v2.IdemStore, "refresh", real)
     broken.always = False
-    opens.fail = {opens.count + 1}  # the next call's reopen fails too: Uncertain, journal untouched
+    opens.fail = {
+        opens.count + 1
+    }  # the next call's reopen fails too: Uncertain, journal untouched
     with pytest.raises(RuntimeError, match=READER_MARK):
         life.demote_stale_chunks(-1)
     assert journal.exists()
@@ -193,14 +230,22 @@ def test_refresh_left_stale_keeps_the_journal_until_a_call_reopens_and_settles(m
     assert again["success"] and again["status"] == "already_stored", again
 
 
-def test_a_store_left_stale_with_a_pending_journal_reopens_before_it_settles(make, env, broken, opens, monkeypatch):
+def test_a_store_left_stale_with_a_pending_journal_reopens_before_it_settles(
+    make, env, broken, opens, monkeypatch
+):
     from src.stores import idem_v2
 
     svc = make()
     assert svc.ingest(NOTES[0], dict(META))["status"] == "stored"
-    life, journal, real = svc._lifecycle_manager, env / "lifecycle-v2" / "pending.json", idem_v2.IdemStore.refresh
+    life, journal, real = (
+        svc._lifecycle_manager,
+        env / "lifecycle-v2" / "pending.json",
+        idem_v2.IdemStore.refresh,
+    )
 
-    def refresh(self, *args, **kw):  # as above: the journal stays and the indexer is left on a stopped backend
+    def refresh(
+        self, *args, **kw
+    ):  # as above: the journal stays and the indexer is left on a stopped backend
         broken.always = True
         opens.fail = {opens.count + 2}
         return real(self, *args, **kw)
@@ -210,16 +255,21 @@ def test_a_store_left_stale_with_a_pending_journal_reopens_before_it_settles(mak
         life.demote_stale_chunks(-1)
     monkeypatch.setattr(idem_v2.IdemStore, "refresh", real)
     broken.always = False
-    opens.fail = {opens.count + 1}  # the store's reopen fails too: Uncertain with the marker, journal untouched
+    opens.fail = {
+        opens.count + 1
+    }  # the store's reopen fails too: Uncertain with the marker, journal untouched
     reply = svc.ingest(NOTES[0], dict(META))
     assert reply["status"] == "uncertain" and READER_MARK in reply["error"], reply
     assert journal.exists()
-    again = svc.ingest(NOTES[0], dict(META))  # this store reopens, settles the journal, then verifies
+    again = svc.ingest(
+        NOTES[0], dict(META)
+    )  # this store reopens, settles the journal, then verifies
     assert again["success"] and again["status"] == "already_stored", again
     assert not journal.exists()
 
 
 # ---------------------------------------------------------------- Assayer r2 finding 2: off the event loop
+
 
 def test_raptor_cluster_reads_chroma_off_the_event_loop(monkeypatch):
     import src.mcp.http_server as hs

@@ -33,11 +33,14 @@ from ..indexing.embedding_pipeline import DOCUMENT, ENTITY_LINK_THRESHOLD
 
 def _writes(method):
     """Run a graph mutation, save or load under the service's write_lock. consolidate_entities holds that lock from
-    its copy to its swap, so no write lands on a graph about to be replaced and no save interleaves the swap."""
+    its copy to its swap, so no write lands on a graph about to be replaced and no save interleaves the swap.
+    """
+
     @functools.wraps(method)
     def run(self, *args, **kwargs):
         with self.write_lock:
             return method(self, *args, **kwargs)
+
     return run
 
 
@@ -313,28 +316,45 @@ class GraphService:
         and readers never see unsaved merges."""
         self.ensure_loaded()
         live = self.graph
-        work = live.copy()  # node and edge attribute dicts are copied; the merge never mutates nested values
+        work = (
+            live.copy()
+        )  # node and edge attribute dicts are copied; the merge never mutates nested values
         result = consolidator.consolidate_all(work)
-        result.update(nodes_before=live.number_of_nodes(), nodes_after=work.number_of_nodes(),
-                      edges_before=live.number_of_edges(), edges_after=work.number_of_edges(), saved=False)
+        result.update(
+            nodes_before=live.number_of_nodes(),
+            nodes_after=work.number_of_nodes(),
+            edges_before=live.number_of_edges(),
+            edges_after=work.number_of_edges(),
+            saved=False,
+        )
         if not result["entities_merged"]:
             return result
         with self._persistence._lock:  # save and swap as one step: no save of the old graph between them
             try:
-                saved, why = self._persistence.save(force=True, graph=work), "save returned False"
+                saved, why = (
+                    self._persistence.save(force=True, graph=work),
+                    "save returned False",
+                )
             except Exception as e:
                 saved, why = False, str(e)
             if not saved:
-                raise RuntimeError(f"graph save failed ({why}); none of the {result['entities_merged']} entity "
-                                   f"merges was kept, the graph is as it was")
+                raise RuntimeError(
+                    f"graph save failed ({why}); none of the {result['entities_merged']} entity "
+                    f"merges was kept, the graph is as it was"
+                )
             self._adopt(work)
         result["saved"] = True
         return result
 
     def _adopt(self, graph: nx.DiGraph) -> None:
         """Make graph the live graph. The save above already wrote it, so the persistence object (its lock, its
-        clean flag) is kept and only pointed at it. Readers holding the old object keep a consistent old graph."""
-        managers = GraphNodeManager(graph), GraphEdgeManager(graph), GraphQueryService(graph)
+        clean flag) is kept and only pointed at it. Readers holding the old object keep a consistent old graph.
+        """
+        managers = (
+            GraphNodeManager(graph),
+            GraphEdgeManager(graph),
+            GraphQueryService(graph),
+        )
         with self._persistence._lock:
             self._node_manager, self._edge_manager, self._query_service = managers
             self._persistence.graph = graph

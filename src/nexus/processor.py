@@ -119,13 +119,17 @@ class NexusProcessor(TierQueryMixin, ProcessingUtilsMixin):
 
         # Execute 5-step pipeline
         degraded = {}
-        eligible = None if filters is None else eligible_ids(self.vector_indexer, filters)
+        eligible = (
+            None if filters is None else eligible_ids(self.vector_indexer, filters)
+        )
         only = {} if eligible is None else {"eligible": eligible}
         result, stats = self._execute_pipeline(
             query, mode, top_k, token_budget, degraded, **only
         )
         result["degraded_tiers"] = sorted(degraded)
-        for entry in result["core"] + result["extended"]:  # P3: the caller's project form, not the stored array
+        for entry in (
+            result["core"] + result["extended"]
+        ):  # P3: the caller's project form, not the stored array
             if isinstance(entry, dict) and "metadata" in entry:
                 entry["metadata"] = reply_metadata(entry["metadata"])
         if eligible is not None:
@@ -405,7 +409,11 @@ class NexusProcessor(TierQueryMixin, ProcessingUtilsMixin):
         return result, stats
 
     def recall(
-        self, query: str, top_k: int = 50, status: Optional[dict] = None, eligible: Optional[List[str]] = None
+        self,
+        query: str,
+        top_k: int = 50,
+        status: Optional[dict] = None,
+        eligible: Optional[List[str]] = None,
     ) -> List[Dict[str, Any]]:
         """
         Step 1: Query all 3 tiers (Vector + HippoRAG + Bayesian).

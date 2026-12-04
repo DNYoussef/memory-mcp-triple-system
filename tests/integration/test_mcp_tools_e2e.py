@@ -18,6 +18,7 @@ sys.path.insert(0, str(Path(__file__).parent.parent.parent))
 from src.indexing.embedding_pipeline import DOCUMENT, QUERY  # noqa: E402
 
 
+@pytest.mark.requires_cuda
 class TestVectorSearchE2E:
     """End-to-end tests for vector_search MCP tool."""
 
@@ -107,6 +108,7 @@ class TestVectorSearchE2E:
         assert len(results) >= 0, "Should handle unrelated queries gracefully"
 
 
+@pytest.mark.requires_cuda
 class TestMemoryStoreE2E:
     """End-to-end tests for memory_store MCP tool."""
 
@@ -270,6 +272,7 @@ class TestGraphQueryE2E:
         assert "entity_type" in node_data, "Entity should have type metadata"
 
 
+@pytest.mark.requires_cuda
 class TestNexusProcessorE2E:
     """End-to-end tests for NexusProcessor (all 3 tiers)."""
 

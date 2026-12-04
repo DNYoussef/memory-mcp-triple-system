@@ -33,7 +33,9 @@ class TestEmbeddingPipeline:
     def test_initialization(self, pipeline):
         assert pipeline.model_name == ep.PIN_MODEL
         assert pipeline.revision == ep.PIN_REVISION
-        assert pipeline.embedding_dim == pipeline.model.get_sentence_embedding_dimension()
+        assert (
+            pipeline.embedding_dim == pipeline.model.get_sentence_embedding_dimension()
+        )
         assert pipeline.record()["embedding_dim"] == pipeline.embedding_dim
 
     def test_shared_instance(self, pipeline):
@@ -70,7 +72,10 @@ class TestEmbeddingPipeline:
 
     def test_identical_vector_single_and_batch(self, pipeline):
         a = pipeline.encode_single("the same text", prompt_name=ep.DOCUMENT)
-        b = pipeline.encode(["other", "the same text", "a much longer third text here"], prompt_name=ep.DOCUMENT)[1]
+        b = pipeline.encode(
+            ["other", "the same text", "a much longer third text here"],
+            prompt_name=ep.DOCUMENT,
+        )[1]
         assert np.array_equal(a, b)
 
     def test_prompts_give_different_vectors(self, pipeline):

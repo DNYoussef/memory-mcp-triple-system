@@ -121,7 +121,9 @@ class BayesianGraphSync:
                     )
 
                     if success:
-                        edge_data = self.graph_service.graph.get_edge_data(source, target)
+                        edge_data = self.graph_service.graph.get_edge_data(
+                            source, target
+                        )
                         new_conf = edge_data.get("confidence", 0.5)
                         updates.append((source, target, posterior, new_conf))
                     else:

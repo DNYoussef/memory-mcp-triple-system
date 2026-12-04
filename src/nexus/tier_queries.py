@@ -27,7 +27,11 @@ class TierQueryMixin:
     """
 
     def _query_vector_tier(
-        self, query: str, top_k: int, status: Optional[dict] = None, eligible: Optional[List[str]] = None
+        self,
+        query: str,
+        top_k: int,
+        status: Optional[dict] = None,
+        eligible: Optional[List[str]] = None,
     ) -> List[Dict[str, Any]]:
         """
         Query Vector tier (ChromaDB).
@@ -47,7 +51,9 @@ class TierQueryMixin:
 
         try:
             # Generate query embedding
-            query_embedding = self.embedding_pipeline.encode([query], prompt_name=QUERY)[0]
+            query_embedding = self.embedding_pipeline.encode(
+                [query], prompt_name=QUERY
+            )[0]
 
             # Search vector index (1D: only the filter's eligible ids, when a filter is given)
             only = {} if eligible is None else {"ids": eligible}
@@ -80,7 +86,11 @@ class TierQueryMixin:
             return []
 
     def _query_hipporag_tier(
-        self, query: str, top_k: int, status: Optional[dict] = None, eligible: Optional[List[str]] = None
+        self,
+        query: str,
+        top_k: int,
+        status: Optional[dict] = None,
+        eligible: Optional[List[str]] = None,
     ) -> List[Dict[str, Any]]:
         """
         Query HippoRAG tier (Multi-hop graph reasoning).

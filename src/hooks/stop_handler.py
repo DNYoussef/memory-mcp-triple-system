@@ -61,9 +61,15 @@ def main():
     if not session_id:
         _codex_success(payload)
         return
-    last_edit, last_save = oc.get(session_id, "last_edit_at"), oc.get(session_id, "last_save_at")
+    last_edit, last_save = oc.get(session_id, "last_edit_at"), oc.get(
+        session_id, "last_save_at"
+    )
     unsaved = bool(last_edit) and (not last_save or last_edit > last_save)
-    if unsaved and not waived(session_id, oc.agent_for(payload)) and not payload.get("stop_hook_active"):
+    if (
+        unsaved
+        and not waived(session_id, oc.agent_for(payload))
+        and not payload.get("stop_hook_active")
+    ):
         try:
             oc.put(session_id, "stop_nudge", "1")  # receipt for the live hook verifier
         except OSError:
@@ -76,8 +82,12 @@ def main():
             + _memory_tool(payload, "kv_set")
             + f'(key="skip:{session_id}", value="<reason>", ttl=86400) before stopping.'
         )
-        if oc.is_codex(payload):  # Codex ends a turn on exit 2 unseen; a JSON block decision continues it
-            sys.stdout.write(json.dumps({"decision": "block", "reason": message}) + "\n")
+        if oc.is_codex(
+            payload
+        ):  # Codex ends a turn on exit 2 unseen; a JSON block decision continues it
+            sys.stdout.write(
+                json.dumps({"decision": "block", "reason": message}) + "\n"
+            )
             sys.stdout.flush()
             return
         sys.stderr.write(message + "\n")

@@ -32,13 +32,19 @@ class Unverified(RuntimeError):
     """An acknowledged write could not be confirmed from its authority. str() starts with MARK.
     verified / unknown: for a batch add, which ids did and did not read back exactly."""
 
-    def __init__(self, message: str, verified: Sequence[str] = (), unknown: Sequence[str] = ()):
+    def __init__(
+        self, message: str, verified: Sequence[str] = (), unknown: Sequence[str] = ()
+    ):
         super().__init__(message)
         self.verified, self.unknown = list(verified), list(unknown)
 
 
 def _ro(path) -> Any:
-    return closing(sqlite3.connect(Path(path).resolve().as_uri() + "?mode=ro", uri=True, timeout=10))
+    return closing(
+        sqlite3.connect(
+            Path(path).resolve().as_uri() + "?mode=ro", uri=True, timeout=10
+        )
+    )
 
 
 def _real_path(value) -> Optional[Path]:
@@ -75,21 +81,30 @@ def kv_problem(kv_store, key: str, expected: Optional[Any]) -> Optional[str]:
 # ---------------------------------------------------------------- vector rows
 def collection_dimension(chroma_db, collection: str) -> Optional[int]:
     """The vector width Chroma recorded for a collection at its first write (None before any write). ValueError when
-    it cannot be read or is not a positive integer (Assayer chroma r1 #4): a width is never guessed."""
+    it cannot be read or is not a positive integer (Assayer chroma r1 #4): a width is never guessed.
+    """
     try:
         with _ro(chroma_db) as c:
-            row = c.execute("SELECT dimension FROM collections WHERE name=?", (collection,)).fetchone()
+            row = c.execute(
+                "SELECT dimension FROM collections WHERE name=?", (collection,)
+            ).fetchone()
     except sqlite3.Error as e:
-        raise ValueError(f"cannot read the recorded vector width of {collection!r}: {e}") from None
+        raise ValueError(
+            f"cannot read the recorded vector width of {collection!r}: {e}"
+        ) from None
     if row is None or row[0] is None:
         return None
     width = row[0]
     if not isinstance(width, int) or isinstance(width, bool) or width <= 0:
-        raise ValueError(f"recorded vector width {width!r} of {collection!r} is not a positive integer")
+        raise ValueError(
+            f"recorded vector width {width!r} of {collection!r} is not a positive integer"
+        )
     return width
 
 
-def read_rows(chroma_db, collection: str, ids: Sequence[str]) -> Tuple[Dict[str, Dict[str, Any]], Optional[str]]:
+def read_rows(
+    chroma_db, collection: str, ids: Sequence[str]
+) -> Tuple[Dict[str, Dict[str, Any]], Optional[str]]:
     """({chunk id: {metadata key: typed value, 'chroma:document': text}}, watermark problem or None).
     One snapshot. Each value keeps the type of the column it is stored in (str, int, float, bool).
     A row counts only once the metadata segment has applied the whole queue."""
@@ -97,15 +112,23 @@ def read_rows(chroma_db, collection: str, ids: Sequence[str]) -> Tuple[Dict[str,
     rows: Dict[str, Dict[str, Any]] = {}
     with _ro(chroma_db) as c:
         c.execute("BEGIN")
-        seg = c.execute("SELECT s.id, s.collection FROM segments s JOIN collections c ON c.id=s.collection "
-                        "WHERE c.name=? AND s.scope='METADATA'", (collection,)).fetchone()
+        seg = c.execute(
+            "SELECT s.id, s.collection FROM segments s JOIN collections c ON c.id=s.collection "
+            "WHERE c.name=? AND s.scope='METADATA'",
+            (collection,),
+        ).fetchone()
         if seg is None:
             return rows, f"collection {collection!r} has no metadata segment"
         if ids:
-            query = ("SELECT e.embedding_id, m.key, m.string_value, m.int_value, m.float_value, m.bool_value "
-                     "FROM embeddings e JOIN embedding_metadata m ON m.id=e.id "
-                     "WHERE e.segment_id=? AND e.embedding_id IN (%s)" % ",".join("?" * len(ids)))
-            for eid, key, text, integer, real, boolean in c.execute(query, [seg[0], *ids]):
+            query = (
+                "SELECT e.embedding_id, m.key, m.string_value, m.int_value, m.float_value, m.bool_value "
+                "FROM embeddings e JOIN embedding_metadata m ON m.id=e.id "
+                "WHERE e.segment_id=? AND e.embedding_id IN (%s)"
+                % ",".join("?" * len(ids))
+            )
+            for eid, key, text, integer, real, boolean in c.execute(
+                query, [seg[0], *ids]
+            ):
                 value: Any = None
                 if text is not None:
                     value = str(text)
@@ -116,19 +139,36 @@ def read_rows(chroma_db, collection: str, ids: Sequence[str]) -> Tuple[Dict[str,
                 elif boolean is not None:
                     value = bool(boolean)
                 rows.setdefault(eid, {})[key] = value
-        mark = c.execute("SELECT seq_id FROM max_seq_id WHERE segment_id=?", (seg[0],)).fetchone()
-        queue_max = c.execute("SELECT max(seq_id) FROM embeddings_queue WHERE topic LIKE ?", (f"%{seg[1]}",)).fetchone()[0]
+        mark = c.execute(
+            "SELECT seq_id FROM max_seq_id WHERE segment_id=?", (seg[0],)
+        ).fetchone()
+        queue_max = c.execute(
+            "SELECT max(seq_id) FROM embeddings_queue WHERE topic LIKE ?",
+            (f"%{seg[1]}",),
+        ).fetchone()[0]
     mark = mark[0] if mark else None
     stale = queue_max is not None and mark != queue_max
-    return rows, (f"metadata watermark {mark} is behind the write queue {queue_max}" if stale else None)
+    return rows, (
+        f"metadata watermark {mark} is behind the write queue {queue_max}"
+        if stale
+        else None
+    )
 
 
-def _indexer_rows(indexer, ids: Sequence[str]) -> Tuple[Dict[str, Dict[str, Any]], Optional[str]]:
-    return read_rows(Path(indexer.persist_directory) / "chroma.sqlite3", indexer.collection_name, ids)
+def _indexer_rows(
+    indexer, ids: Sequence[str]
+) -> Tuple[Dict[str, Dict[str, Any]], Optional[str]]:
+    return read_rows(
+        Path(indexer.persist_directory) / "chroma.sqlite3", indexer.collection_name, ids
+    )
 
 
-def rows_problem(indexer, ids: Sequence[str], documents: Sequence[str],
-                 metadatas: Sequence[Dict[str, Any]]) -> Tuple[Optional[str], Dict[str, str]]:
+def rows_problem(
+    indexer,
+    ids: Sequence[str],
+    documents: Sequence[str],
+    metadatas: Sequence[Dict[str, Any]],
+) -> Tuple[Optional[str], Dict[str, str]]:
     """(problem or None, {chunk id: digest of the row as read back}) for the ids that read back EXACTLY:
     same document, same metadata keys, same values and same value types."""
     if _real_path(getattr(indexer, "persist_directory", None)) is None:
@@ -142,12 +182,18 @@ def rows_problem(indexer, ids: Sequence[str], documents: Sequence[str],
     problem, exact = None, {}
     for cid, document, metadata in zip(ids, documents, metadatas):
         found = rows.get(str(cid))
-        if found is not None and digest(found) == digest(dict(metadata, **{"chroma:document": document})):
+        if found is not None and digest(found) == digest(
+            dict(metadata, **{"chroma:document": document})
+        ):
             exact[str(cid)] = digest(found)
         elif problem is None and found is None:
-            problem = f"{MARK}: chunk {cid} is missing from the vector store after the call"
+            problem = (
+                f"{MARK}: chunk {cid} is missing from the vector store after the call"
+            )
         elif problem is None:
-            what = "document" if found.get("chroma:document") != document else "metadata"
+            what = (
+                "document" if found.get("chroma:document") != document else "metadata"
+            )
             problem = f"{MARK}: chunk {cid} was stored with a different {what} than was written"
     return problem, exact
 
@@ -163,10 +209,15 @@ def present_rows(indexer, ids: Sequence[str]) -> Dict[str, Dict[str, Any]]:
     return {} if stale else rows
 
 
-def refreshed_rows(indexer, ids: Sequence[str], documents: Sequence[str],
-                   metadatas: Sequence[Dict[str, Any]]) -> Dict[str, str]:
+def refreshed_rows(
+    indexer,
+    ids: Sequence[str],
+    documents: Sequence[str],
+    metadatas: Sequence[Dict[str, Any]],
+) -> Dict[str, str]:
     """{id: digest of its row} for the rows that, in ONE fresh read, hold exactly the given document and
-    every given metadata key (type-exact). Keys the row had before and the caller did not send may remain."""
+    every given metadata key (type-exact). Keys the row had before and the caller did not send may remain.
+    """
     if _real_path(getattr(indexer, "persist_directory", None)) is None:
         return {}
     try:
@@ -178,14 +229,21 @@ def refreshed_rows(indexer, ids: Sequence[str], documents: Sequence[str],
         found = rows.get(str(cid))
         if stale or found is None or found.get("chroma:document") != document:
             continue
-        if all(key in found and digest(found[key]) == digest(value)
-               for key, value in metadata.items() if value is not None):
+        if all(
+            key in found and digest(found[key]) == digest(value)
+            for key, value in metadata.items()
+            if value is not None
+        ):
             good[str(cid)] = digest(found)
     return good
 
 
-def update_problem(indexer, ids: Sequence[str], documents: Optional[Sequence[str]] = None,
-                   metadatas: Optional[Sequence[Dict[str, Any]]] = None) -> Optional[str]:
+def update_problem(
+    indexer,
+    ids: Sequence[str],
+    documents: Optional[Sequence[str]] = None,
+    metadatas: Optional[Sequence[Dict[str, Any]]] = None,
+) -> Optional[str]:
     """None when every id's row now holds the updated document and every updated metadata key, type-exact."""
     if _real_path(getattr(indexer, "persist_directory", None)) is None:
         return None
@@ -198,7 +256,9 @@ def update_problem(indexer, ids: Sequence[str], documents: Optional[Sequence[str
     for n, cid in enumerate(ids):
         found = rows.get(str(cid))
         if found is None:
-            return f"{MARK}: chunk {cid} is missing from the vector store after the update"
+            return (
+                f"{MARK}: chunk {cid} is missing from the vector store after the update"
+            )
         if documents is not None and found.get("chroma:document") != documents[n]:
             return f"{MARK}: chunk {cid} does not hold the updated document"
         for key, value in (metadatas[n] if metadatas is not None else {}).items():
@@ -220,7 +280,11 @@ def absent_problem(indexer, ids: Sequence[str]) -> Optional[str]:
     if stale:
         return f"{MARK}: {stale}"
     left = [str(i) for i in ids if str(i) in rows]
-    return f"{MARK}: chunk(s) still present after the delete: {', '.join(left)}" if left else None
+    return (
+        f"{MARK}: chunk(s) still present after the delete: {', '.join(left)}"
+        if left
+        else None
+    )
 
 
 # ---------------------------------------------------------------- graph effects
@@ -230,8 +294,13 @@ def graph_effects(graph_file, chunk_ids: Sequence[str]) -> Dict[str, Any]:
     with open(graph_file, encoding="utf-8") as f:
         data = json.load(f)
     links = data.get("links", data.get("edges")) if isinstance(data, dict) else None
-    if (not isinstance(data, dict) or not isinstance(data.get("nodes"), list) or not isinstance(links, list)
-            or not all(isinstance(x, dict) for x in data["nodes"]) or not all(isinstance(x, dict) for x in links)):
+    if (
+        not isinstance(data, dict)
+        or not isinstance(data.get("nodes"), list)
+        or not isinstance(links, list)
+        or not all(isinstance(x, dict) for x in data["nodes"])
+        or not all(isinstance(x, dict) for x in links)
+    ):
         raise ValueError("graph.json is not a node-link graph")
     wanted = {str(i) for i in chunk_ids}
     nodes = {n.get("id"): n for n in data["nodes"] if n.get("id") in wanted}
@@ -239,7 +308,10 @@ def graph_effects(graph_file, chunk_ids: Sequence[str]) -> Dict[str, Any]:
     for link in links:
         if link.get("source") in wanted:
             edges.setdefault(link["source"], []).append(link)
-    return {i: {"node": nodes[i], "edges": sorted(edges.get(i, []), key=digest)} for i in nodes}
+    return {
+        i: {"node": nodes[i], "edges": sorted(edges.get(i, []), key=digest)}
+        for i in nodes
+    }
 
 
 def graph_problem(graph_service, chunk_id: str) -> Tuple[Optional[str], Optional[str]]:
@@ -250,19 +322,33 @@ def graph_problem(graph_service, chunk_id: str) -> Tuple[Optional[str], Optional
         return None, None
     try:
         graph = graph_service.get_graph()
-        want = {"node": dict(graph.nodes[chunk_id], id=chunk_id),
-                "edges": [dict(attrs, source=chunk_id, target=target)
-                          for _, target, attrs in graph.out_edges(chunk_id, data=True)]}
+        want = {
+            "node": dict(graph.nodes[chunk_id], id=chunk_id),
+            "edges": [
+                dict(attrs, source=chunk_id, target=target)
+                for _, target, attrs in graph.out_edges(chunk_id, data=True)
+            ],
+        }
         want = json.loads(json.dumps(want))  # as the file would hold it
         want["edges"].sort(key=digest)
         found = graph_effects(data_dir / "graph.json", [chunk_id]).get(chunk_id)
-    except Exception as e:  # unreadable or malformed authority is "not verified", never a crash
+    except (
+        Exception
+    ) as e:  # unreadable or malformed authority is "not verified", never a crash
         return f"{MARK}: could not read back graph.json for chunk {chunk_id}: {e}", None
     if found is None:
-        return f"{MARK}: chunk {chunk_id} is missing from graph.json after the call", None
+        return (
+            f"{MARK}: chunk {chunk_id} is missing from graph.json after the call",
+            None,
+        )
     if digest(found) != digest(want):
-        what = "node" if digest(found["node"]) != digest(want["node"]) else "mention edges"
-        return f"{MARK}: chunk {chunk_id} has a different {what} in graph.json than was written", None
+        what = (
+            "node" if digest(found["node"]) != digest(want["node"]) else "mention edges"
+        )
+        return (
+            f"{MARK}: chunk {chunk_id} has a different {what} in graph.json than was written",
+            None,
+        )
     return None, digest(found)
 
 
@@ -271,17 +357,25 @@ def record_path(data_dir) -> Path:
     return Path(data_dir) / RECORD_FILE
 
 
-def _storage_pair(root: Optional[str], chroma: Optional[str], names: Tuple[str, str]) -> Tuple[str, str]:
+def _storage_pair(
+    root: Optional[str], chroma: Optional[str], names: Tuple[str, str]
+) -> Tuple[str, str]:
     if root and chroma and Path(chroma).resolve() != (Path(root) / "chroma").resolve():
-        raise ValueError(f"{names[1]}={chroma} is not {names[0]}/chroma ({names[0]}={root}); set one data directory")
+        raise ValueError(
+            f"{names[1]}={chroma} is not {names[0]}/chroma ({names[0]}={root}); set one data directory"
+        )
     if root:
         return root, chroma or os.path.join(root, "chroma")
     parent = os.path.dirname(str(chroma).rstrip("/\\"))
-    return parent or str(Path(chroma).resolve().parent), str(chroma)  # 1C r3: a bare relative folder too
+    return parent or str(Path(chroma).resolve().parent), str(
+        chroma
+    )  # 1C r3: a bare relative folder too
 
 
-def resolve_storage(storage: Optional[Dict[str, Any]] = None,
-                    default: Tuple[str, str] = ("/data", "/data/chroma")) -> Tuple[str, str]:
+def resolve_storage(
+    storage: Optional[Dict[str, Any]] = None,
+    default: Tuple[str, str] = ("/data", "/data/chroma"),
+) -> Tuple[str, str]:
     """(data root, Chroma folder): THE locations (1C, CONTRACT data-dir rule). Graph, KV, events, the v2 receipts
     and this outcome record live in the root; the root is always the Chroma folder's parent.
 
@@ -292,12 +386,18 @@ def resolve_storage(storage: Optional[Dict[str, Any]] = None,
     precedence, config/memory-mcp.yaml; it is not treated as a conflict.)"""
     data, chroma = os.getenv("MEMORY_MCP_DATA_DIR"), os.getenv("CHROMA_PERSIST_DIR")
     if data or chroma:
-        return _storage_pair(data, chroma, ("MEMORY_MCP_DATA_DIR", "CHROMA_PERSIST_DIR"))
+        return _storage_pair(
+            data, chroma, ("MEMORY_MCP_DATA_DIR", "CHROMA_PERSIST_DIR")
+        )
     storage = storage if isinstance(storage, dict) else {}
-    vector = storage.get("vector_db") if isinstance(storage.get("vector_db"), dict) else {}
+    vector = (
+        storage.get("vector_db") if isinstance(storage.get("vector_db"), dict) else {}
+    )
     root, chroma = storage.get("data_dir"), vector.get("persist_directory")
     if root or chroma:
-        return _storage_pair(root, chroma, ("storage.data_dir", "storage.vector_db.persist_directory"))
+        return _storage_pair(
+            root, chroma, ("storage.data_dir", "storage.vector_db.persist_directory")
+        )
     return default
 
 
@@ -312,13 +412,16 @@ def check_vector_path(persist_directory: str) -> None:
         return
     chroma = resolve_storage()[1]
     if Path(persist_directory).resolve() != Path(chroma).resolve():
-        raise ValueError(f"vector store {persist_directory} is not the configured {chroma} "
-                         f"(MEMORY_MCP_DATA_DIR / CHROMA_PERSIST_DIR); set one data directory")
+        raise ValueError(
+            f"vector store {persist_directory} is not the configured {chroma} "
+            f"(MEMORY_MCP_DATA_DIR / CHROMA_PERSIST_DIR); set one data directory"
+        )
 
 
 def data_root(indexer) -> Optional[Path]:
     """The data directory of an injected vector store: the parent of its Chroma folder. None for a test double.
-    An environment that names another data directory is a conflict: ValueError, before anything is written."""
+    An environment that names another data directory is a conflict: ValueError, before anything is written.
+    """
     persist = _real_path(getattr(indexer, "persist_directory", None))
     if persist is None:
         return None
@@ -342,7 +445,9 @@ def record_load(data_dir) -> Dict[str, Any]:
 def _chunks(record: Dict[str, Any]) -> List[Dict[str, Any]]:
     """The record's well-formed chunk entries. Raises ValueError when the plan itself is malformed."""
     chunks = record.get("chunks", [])
-    if not isinstance(chunks, list) or not all(isinstance(c, dict) and isinstance(c.get("id"), str) for c in chunks):
+    if not isinstance(chunks, list) or not all(
+        isinstance(c, dict) and isinstance(c.get("id"), str) for c in chunks
+    ):
         raise ValueError("the outcome record's chunk plan is malformed")
     return chunks
 
@@ -362,7 +467,14 @@ def set_aside(data_dir) -> Optional[Path]:
     path = record_path(data_dir)
     if not path.exists():
         return None
-    op = "".join(ch for ch in str(record_load(data_dir).get("op") or "unknown") if ch.isalnum())[:32] or "unknown"
+    op = (
+        "".join(
+            ch
+            for ch in str(record_load(data_dir).get("op") or "unknown")
+            if ch.isalnum()
+        )[:32]
+        or "unknown"
+    )
     target = path.with_name(f"{UNRESOLVED_PREFIX}{op}-{int(time.time() * 1000)}.json")
     os.replace(path, target)
     return target
@@ -370,7 +482,9 @@ def set_aside(data_dir) -> Optional[Path]:
 
 def unresolved_count(data_dir) -> int:
     try:
-        return sum(1 for name in os.listdir(data_dir) if name.startswith(UNRESOLVED_PREFIX))
+        return sum(
+            1 for name in os.listdir(data_dir) if name.startswith(UNRESOLVED_PREFIX)
+        )
     except OSError:
         return -1
 
@@ -386,7 +500,9 @@ def record_end(data_dir) -> None:
     record_path(data_dir).unlink(missing_ok=True)
 
 
-def record_plan(indexer, chunk_ids: Sequence[str], graph_expected: bool, append: bool = False) -> None:
+def record_plan(
+    indexer, chunk_ids: Sequence[str], graph_expected: bool, append: bool = False
+) -> None:
     """Worker, before the first write: the chunk ids this call will create (append: one more batch of it)."""
     data_dir = _data_dir(indexer)
     if data_dir is None:
@@ -394,14 +510,20 @@ def record_plan(indexer, chunk_ids: Sequence[str], graph_expected: bool, append:
     record = record_load(data_dir)
     record.setdefault("op", None)
     # which authority this worker writes to; the front rejects a record that names another one
-    record["chroma_db"] = str((Path(indexer.persist_directory) / "chroma.sqlite3").resolve())
+    record["chroma_db"] = str(
+        (Path(indexer.persist_directory) / "chroma.sqlite3").resolve()
+    )
     record["graph_expected"] = bool(graph_expected)
     try:
         kept = _chunks(record) if append else []
     except ValueError:
         kept = []
     known = {c["id"] for c in kept}
-    record["chunks"] = kept + [{"id": str(i), "vector": None, "graph": None} for i in chunk_ids if str(i) not in known]
+    record["chunks"] = kept + [
+        {"id": str(i), "vector": None, "graph": None}
+        for i in chunk_ids
+        if str(i) not in known
+    ]
     _record_write(data_dir, record)
 
 
@@ -427,9 +549,12 @@ def unverified_chunks(indexer) -> List[str]:
         return []
     record = record_load(data_dir)
     try:
-        return [c["id"] for c in _chunks(record)
-                if not isinstance(c.get("vector"), str)
-                or (record.get("graph_expected") and not isinstance(c.get("graph"), str))]
+        return [
+            c["id"]
+            for c in _chunks(record)
+            if not isinstance(c.get("vector"), str)
+            or (record.get("graph_expected") and not isinstance(c.get("graph"), str))
+        ]
     except ValueError:
         return ["<unreadable outcome record>"]
 
@@ -443,7 +568,9 @@ def foreign_authority(record: Dict[str, Any], chroma_db) -> bool:
         return True
 
 
-def classify(record: Dict[str, Any], chroma_db, collection: str, graph_file) -> Tuple[List[str], List[str], List[str]]:
+def classify(
+    record: Dict[str, Any], chroma_db, collection: str, graph_file
+) -> Tuple[List[str], List[str], List[str]]:
     """(committed, vector_only, unknown) chunk ids: each verified fact is re-read from authority now.
     Never raises: unreadable authority leaves a chunk unverified, and a malformed plan yields no ids at all
     (outcome() reports that case as UNEVALUATED instead of an empty partition)."""
@@ -452,7 +579,9 @@ def classify(record: Dict[str, Any], chroma_db, collection: str, graph_file) -> 
     except Exception:
         return [], [], []
     ids = [c["id"] for c in chunks]
-    if foreign_authority(record, chroma_db):  # facts verified against some other store prove nothing here
+    if foreign_authority(
+        record, chroma_db
+    ):  # facts verified against some other store prove nothing here
         return [], [], ids
     try:
         rows, stale = read_rows(chroma_db, collection, ids)
@@ -465,19 +594,37 @@ def classify(record: Dict[str, Any], chroma_db, collection: str, graph_file) -> 
     committed, vector_only, unknown = [], [], []
     for chunk in chunks:
         cid = chunk["id"]
-        vector_ok = (not stale and isinstance(chunk.get("vector"), str)
-                     and cid in rows and digest(rows[cid]) == chunk["vector"])
+        vector_ok = (
+            not stale
+            and isinstance(chunk.get("vector"), str)
+            and cid in rows
+            and digest(rows[cid]) == chunk["vector"]
+        )
         graph_ok = (not record.get("graph_expected")) or (
-            isinstance(chunk.get("graph"), str) and cid in effects and digest(effects[cid]) == chunk["graph"])
-        (committed if vector_ok and graph_ok else vector_only if vector_ok else unknown).append(cid)
+            isinstance(chunk.get("graph"), str)
+            and cid in effects
+            and digest(effects[cid]) == chunk["graph"]
+        )
+        (
+            committed
+            if vector_ok and graph_ok
+            else vector_only
+            if vector_ok
+            else unknown
+        ).append(cid)
     return committed, vector_only, unknown
 
 
-def outcome_text(committed: Sequence[str], vector_only: Sequence[str], unknown: Sequence[str]) -> str:
+def outcome_text(
+    committed: Sequence[str], vector_only: Sequence[str], unknown: Sequence[str]
+) -> str:
     def show(ids):
         return ", ".join(ids) or "none"
-    return (f" COMMITTED CHUNKS: {show(committed)}. VECTOR-ONLY CHUNKS: {show(vector_only)}."
-            f" UNKNOWN CHUNKS: {show(unknown)}.")
+
+    return (
+        f" COMMITTED CHUNKS: {show(committed)}. VECTOR-ONLY CHUNKS: {show(vector_only)}."
+        f" UNKNOWN CHUNKS: {show(unknown)}."
+    )
 
 
 def outcome(record: Dict[str, Any], chroma_db, collection: str, graph_file) -> str:
@@ -502,5 +649,9 @@ def worker_outcome(indexer, graph_service) -> str:
     if record.get("chunks") == [] or "chunks" not in record:
         return ""
     graph_dir = _real_path(getattr(graph_service, "data_dir", None)) or data_dir
-    return outcome(record, Path(indexer.persist_directory) / "chroma.sqlite3",
-                   indexer.collection_name, graph_dir / "graph.json")
+    return outcome(
+        record,
+        Path(indexer.persist_directory) / "chroma.sqlite3",
+        indexer.collection_name,
+        graph_dir / "graph.json",
+    )

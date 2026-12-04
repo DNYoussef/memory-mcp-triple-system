@@ -94,7 +94,9 @@ class VaultSyncService:
         files_synced = 0
         total_chunks = 0
         errors = []
-        verified: List[str] = []  # K5: every planned chunk id of this operation ends in one of these
+        verified: List[
+            str
+        ] = []  # K5: every planned chunk id of this operation ends in one of these
         unknown: List[str] = []
 
         try:
@@ -148,7 +150,9 @@ class VaultSyncService:
         planned: List[str] = []
         try:
             content = self.file_manager.read_file(file_path)
-            if content is None:  # read or decode failure: a failed file, never a synced one
+            if (
+                content is None
+            ):  # read or decode failure: a failed file, never a synced one
                 return {"success": False, "chunks": 0, "error": "could not read file"}
             if not content.strip():
                 return {"success": True, "chunks": 0, "error": None}
@@ -165,8 +169,12 @@ class VaultSyncService:
             for idx, chunk in enumerate(chunks):
                 chunk["metadata"] = {**metadata, **chunk.get("metadata", {})}
                 # K5: the same file content gets the same ids on a retry, so a retry cannot duplicate it
-                key = f"{relative_path}\0{chunk.get('chunk_index', idx)}\0{chunk['text']}"
-                chunk.setdefault("id", hashlib.sha256(key.encode("utf-8")).hexdigest()[:32])
+                key = (
+                    f"{relative_path}\0{chunk.get('chunk_index', idx)}\0{chunk['text']}"
+                )
+                chunk.setdefault(
+                    "id", hashlib.sha256(key.encode("utf-8")).hexdigest()[:32]
+                )
             planned = [str(chunk["id"]) for chunk in chunks]
             durable_ack.record_plan(self.indexer, planned, False, append=True)
 
@@ -182,11 +190,18 @@ class VaultSyncService:
             # Every planned chunk goes to the indexer. The ids are stable, so a retry of the same file
             # adds no second copy; a row that already holds this document only has its metadata refreshed.
             digests = self.indexer.index_chunks(chunks, embeddings)
-            for chunk_id, row_digest in (digests.items() if isinstance(digests, dict) else ()):
+            for chunk_id, row_digest in (
+                digests.items() if isinstance(digests, dict) else ()
+            ):
                 durable_ack.record_fact(self.indexer, chunk_id, "vector", row_digest)
 
             logger.info(f"Synced {file_path.name}: {len(chunks)} chunks")
-            return {"success": True, "chunks": len(chunks), "error": None, "verified": planned}
+            return {
+                "success": True,
+                "chunks": len(chunks),
+                "error": None,
+                "verified": planned,
+            }
 
         except durable_ack.Unverified as e:
             # K5: say exactly which chunks of this file are in the store and which are not

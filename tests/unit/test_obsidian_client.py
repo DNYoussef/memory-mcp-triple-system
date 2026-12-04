@@ -38,6 +38,7 @@ def test_client_initialization(mock_vault):
     assert client.vault_path == mock_vault
 
 
+@pytest.mark.requires_cuda
 def test_sync_vault(client):
     """Test syncing entire vault."""
     result = client.sync_vault()
@@ -49,6 +50,7 @@ def test_sync_vault(client):
     assert result["errors"] == []
 
 
+@pytest.mark.requires_cuda
 def test_sync_vault_with_file_extensions(client, mock_vault):
     """Test syncing with specific file extensions."""
     # Create a non-md file
@@ -70,6 +72,7 @@ def test_get_vault_stats(client):
     assert stats["last_modified"] is not None
 
 
+@pytest.mark.requires_cuda
 def test_export_to_vault(client, mock_vault):
     """Test exporting memories to vault."""
     chunks = [
@@ -97,6 +100,7 @@ def test_export_to_vault(client, mock_vault):
     assert "Memory 2" in content
 
 
+@pytest.mark.requires_cuda
 def test_export_to_vault_empty_chunks(client):
     """Test exporting empty chunk list."""
     result = client.export_to_vault([])

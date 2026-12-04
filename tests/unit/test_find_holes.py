@@ -36,7 +36,9 @@ KINDS = (
     "weak_load_bearing",
 )
 STATS = {"active": 3, "demoted": 1, "archived": 0, "rehydratable": 0, "total": 4}
-GRAPH = SimpleNamespace(ensure_loaded=lambda: None)  # a loaded graph: the deployed lifecycle_status checks it first
+GRAPH = SimpleNamespace(
+    ensure_loaded=lambda: None
+)  # a loaded graph: the deployed lifecycle_status checks it first
 
 
 @pytest.fixture
@@ -56,7 +58,9 @@ def tool(db):
     manager = MagicMock()
     manager.get_stage_stats.return_value = dict(STATS)
     yield SimpleNamespace(
-        config={}, kv_store=SimpleNamespace(db_path=db), lifecycle_manager=manager,
+        config={},
+        kv_store=SimpleNamespace(db_path=db),
+        lifecycle_manager=manager,
         graph_service=GRAPH,
     )
 
@@ -530,8 +534,10 @@ def test_first_read_without_tables_writes_nothing(tmp_path):
         manager = MagicMock()
         manager.get_stage_stats.return_value = dict(STATS)
         t = SimpleNamespace(
-            config={}, kv_store=SimpleNamespace(db_path=path), lifecycle_manager=manager,
-        graph_service=GRAPH,
+            config={},
+            kv_store=SimpleNamespace(db_path=path),
+            lifecycle_manager=manager,
+            graph_service=GRAPH,
         )
         payload = holes(t)
         assert payload["holes"] == [] and payload["beliefs"] == 0
@@ -575,7 +581,9 @@ def test_reads_mid_wal_from_a_writer_process_write_nothing(tmp_path):
     manager = MagicMock()
     manager.get_stage_stats.return_value = dict(STATS)
     t = SimpleNamespace(
-        config={}, kv_store=SimpleNamespace(db_path=db), lifecycle_manager=manager,
+        config={},
+        kv_store=SimpleNamespace(db_path=db),
+        lifecycle_manager=manager,
         graph_service=GRAPH,
     )
     try:

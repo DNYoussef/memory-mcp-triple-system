@@ -484,14 +484,23 @@ class EntityConsolidator:
 
     def __init__(self, similarity_threshold: float = 0.85):
         self.similarity_threshold = similarity_threshold
-        logger.info(f"EntityConsolidator initialized with threshold={similarity_threshold}")
+        logger.info(
+            f"EntityConsolidator initialized with threshold={similarity_threshold}"
+        )
 
     @staticmethod
     def receipt_targets(graph: nx.DiGraph) -> Set[str]:
         """Entities a v2 note's receipt points at: the successors of its chunk nodes."""
-        return {t for n in graph if isinstance(n, str) and n.startswith(V2_CHUNK_PREFIX) for t in graph.successors(n)}
+        return {
+            t
+            for n in graph
+            if isinstance(n, str) and n.startswith(V2_CHUNK_PREFIX)
+            for t in graph.successors(n)
+        }
 
-    def find_duplicate_entities(self, graph: nx.DiGraph, pinned: Optional[Set[str]] = None) -> List[Set[str]]:
+    def find_duplicate_entities(
+        self, graph: nx.DiGraph, pinned: Optional[Set[str]] = None
+    ) -> List[Set[str]]:
         """
         Groups (2+ ids each) of duplicate entities. Greedy, per entity_type in sorted id order: each unclaimed entity
         claims every later unclaimed one within the threshold. A group holds at most one pinned entity
@@ -501,10 +510,14 @@ class EntityConsolidator:
             pinned = self.receipt_targets(graph)
         blocks: Dict[Any, List[str]] = {}
         for node, attrs in graph.nodes(data=True):
-            if attrs.get("type") == GraphService.NODE_TYPE_ENTITY and isinstance(node, str):
+            if attrs.get("type") == GraphService.NODE_TYPE_ENTITY and isinstance(
+                node, str
+            ):
                 blocks.setdefault(attrs.get("entity_type"), []).append(node)
         groups: List[Set[str]] = []
-        for kind in sorted(blocks, key=lambda k: (type(k).__name__, str(k))):  # None and "None" stay apart
+        for kind in sorted(
+            blocks, key=lambda k: (type(k).__name__, str(k))
+        ):  # None and "None" stay apart
             groups.extend(self._groups_of(sorted(blocks[kind]), pinned))
         logger.info(f"Found {len(groups)} duplicate entity groups")
         return groups
@@ -527,10 +540,18 @@ class EntityConsolidator:
             group, has_pin = {seed}, seed in pinned
             matcher.set_seq1(names[i])
             for j in range(i + 1, len(ids)):
-                if claimed[j] or numbers[j] != numbers[i] or (has_pin and ids[j] in pinned):
+                if (
+                    claimed[j]
+                    or numbers[j] != numbers[i]
+                    or (has_pin and ids[j] in pinned)
+                ):
                     continue
                 matcher.set_seq2(names[j])
-                if matcher.real_quick_ratio() >= t and matcher.quick_ratio() >= t and matcher.ratio() >= t:
+                if (
+                    matcher.real_quick_ratio() >= t
+                    and matcher.quick_ratio() >= t
+                    and matcher.ratio() >= t
+                ):
                     group.add(ids[j])
                     claimed[j] = True
                     has_pin = has_pin or ids[j] in pinned
@@ -577,15 +598,21 @@ class EntityConsolidator:
         Refuses (RuntimeError, before any change) a multi-edge graph: re-pointing keyed parallel edges is not built.
         """
         if graph.is_multigraph():
-            raise RuntimeError("Refused: the graph is a multi-edge graph (MultiDiGraph); entity consolidation only "
-                               "handles graphs with one edge per node pair, so no entity was merged")
+            raise RuntimeError(
+                "Refused: the graph is a multi-edge graph (MultiDiGraph); entity consolidation only "
+                "handles graphs with one edge per node pair, so no entity was merged"
+            )
         nodes_before = graph.number_of_nodes()
         pinned = self.receipt_targets(graph)
         groups = self.find_duplicate_entities(graph, pinned)
-        canonical = [self.merge_entities(graph, g, min(g & pinned, default=None)) for g in groups]
+        canonical = [
+            self.merge_entities(graph, g, min(g & pinned, default=None)) for g in groups
+        ]
         merged = sum(len(g) - 1 for g in groups)
         rate = merged / nodes_before if nodes_before else 0.0
-        logger.info(f"Consolidation complete: {len(groups)} groups, {merged} entities merged, rate={rate:.2%}")
+        logger.info(
+            f"Consolidation complete: {len(groups)} groups, {merged} entities merged, rate={rate:.2%}"
+        )
         return {
             "groups_found": len(groups),
             "entities_merged": merged,
@@ -597,14 +624,23 @@ class EntityConsolidator:
         """SequenceMatcher ratio of the normalized names (lowercase, underscores as spaces)."""
         return SequenceMatcher(None, _norm(entity1), _norm(entity2)).ratio()
 
-    def _select_canonical_entity(self, graph: nx.DiGraph, entity_group: Set[str]) -> str:
+    def _select_canonical_entity(
+        self, graph: nx.DiGraph, entity_group: Set[str]
+    ) -> str:
         """The member with the most edges; ties go to the smallest id."""
-        return max(sorted(entity_group), key=lambda e: graph.degree(e) if e in graph else 0)
+        return max(
+            sorted(entity_group), key=lambda e: graph.degree(e) if e in graph else 0
+        )
 
-    def _merge_attributes(self, graph: nx.DiGraph, entity_group: Set[str], canonical: str) -> Dict[str, Any]:
+    def _merge_attributes(
+        self, graph: nx.DiGraph, entity_group: Set[str], canonical: str
+    ) -> Dict[str, Any]:
         """The canonical's attributes, then each missing key's first non-None value among the others in id order;
-        chunk_ids unioned and sorted; merged_from = every id the canonical now stands for."""
-        order = [canonical] + sorted(m for m in entity_group if m != canonical and m in graph)
+        chunk_ids unioned and sorted; merged_from = every id the canonical now stands for.
+        """
+        order = [canonical] + sorted(
+            m for m in entity_group if m != canonical and m in graph
+        )
         merged: Dict[str, Any] = {}
         chunk_ids: Set[str] = set()
         merged_from: Set[str] = set(order[1:])
@@ -618,6 +654,8 @@ class EntityConsolidator:
                     merged[key] = value
         if chunk_ids:
             merged["chunk_ids"] = sorted(chunk_ids)
-        merged_from.discard(canonical)  # it may once have been absorbed into a member it now absorbs
+        merged_from.discard(
+            canonical
+        )  # it may once have been absorbed into a member it now absorbs
         merged["merged_from"] = sorted(merged_from)
         return merged

@@ -26,7 +26,9 @@ def test_health(client):
     assert r.status_code == 200, r.text
     body = r.json()
     assert body["status"] == "healthy"
-    assert "auth" not in body  # main 3020ac4 (Railway incident A4): /health does not disclose the auth posture
+    assert (
+        "auth" not in body
+    )  # main 3020ac4 (Railway incident A4): /health does not disclose the auth posture
 
 
 def test_tool_call_detect_mode(client):

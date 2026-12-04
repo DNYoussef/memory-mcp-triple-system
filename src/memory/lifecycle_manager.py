@@ -104,14 +104,17 @@ class MemoryLifecycleManager(StageTransitionsMixin, ConsolidationMixin):
         except Exception as e:
             # The server still starts, but nothing runs around the unfinished work: every lifecycle mutation
             # (guarded_mutation) and every memory_store retries this recovery first and is refused while it fails.
-            logger.error(f"Lifecycle journal recovery failed; lifecycle and store operations are refused "
-                         f"until it succeeds: {e}")
+            logger.error(
+                f"Lifecycle journal recovery failed; lifecycle and store operations are refused "
+                f"until it succeeds: {e}"
+            )
 
         logger.info("MemoryLifecycleManager initialized")
 
     def _settle_journal(self) -> None:
         """Finish a v2 lifecycle transaction an earlier call or process left in the redo journal. Raises when it
-        cannot be finished (unreadable, or written for another generation): the caller must not proceed."""
+        cannot be finished (unreadable, or written for another generation): the caller must not proceed.
+        """
         # Keel r2 F2: every guarded mutation settles first, so none writes through a handle a failed reopen left
         # on a stopped backend; still unopenable, it is refused with READER_MARK and the journal stays.
         reopen_if_stale(self.vector_indexer)
@@ -119,54 +122,91 @@ class MemoryLifecycleManager(StageTransitionsMixin, ConsolidationMixin):
             return
         self._idem.bind()
         if self._idem.recover(self._idem_checkpoint_now):
-            logger.warning("Finished a lifecycle transaction an earlier process left in its journal")
+            logger.warning(
+                "Finished a lifecycle transaction an earlier process left in its journal"
+            )
 
     def _v2_failed(self, chunk_id: str, error: Exception) -> None:
         """A transition failed inside a lifecycle pass. While a v2 redo journal is pending nothing may change
-        around it (1C r3, Assayer MED-5): the pass stops here, and every later call settles or refuses first."""
+        around it (1C r3, Assayer MED-5): the pass stops here, and every later call settles or refuses first.
+        """
         if self._idem is not None and self._idem.journal_path.exists():
-            raise RuntimeError(f"lifecycle pass stopped at {chunk_id}: its v2 journal is unsettled ({error})") from error
+            raise RuntimeError(
+                f"lifecycle pass stopped at {chunk_id}: its v2 journal is unsettled ({error})"
+            ) from error
 
     def _idem_lifecycle_checkpoint(self, step: str) -> None:
         """Post-durability boundary hook of a v2 lifecycle transaction (CONTRACT), under the mutation lock. No-op."""
 
     def _idem_checkpoint_now(self, step: str) -> None:
-        self._idem_lifecycle_checkpoint(step)  # looked up per call, so an installed hook is always the one used
+        self._idem_lifecycle_checkpoint(
+            step
+        )  # looked up per call, so an installed hook is always the one used
 
-    def _v2_transact(self, operation: str, rows: Dict[str, Any], kv: Dict[str, Any],
-                     markers: Dict[str, Any], metadatas: List[Dict[str, Any]]) -> None:
+    def _v2_transact(
+        self,
+        operation: str,
+        rows: Dict[str, Any],
+        kv: Dict[str, Any],
+        markers: Dict[str, Any],
+        metadatas: List[Dict[str, Any]],
+    ) -> None:
         """One journaled v2 transition. metadatas: the rows' metadata, naming the notes whose sidecars change."""
         if self._idem is None:
             raise RuntimeError("v2 row without a receipt directory; not transitioned")
         notes = set()
-        for m in metadatas:  # F4: every original a survivor holds has a sidecar entry bound to it
+        for (
+            m
+        ) in (
+            metadatas
+        ):  # F4: every original a survivor holds has a sidecar entry bound to it
             if isinstance(m, dict):
                 notes.update(self._v2_members("", m).values())
                 if m.get("v2_note_key"):
                     notes.add(m["v2_note_key"])
-        self._idem.transact({"operation": operation, "rows": rows, "kv": kv, "markers": markers,
-                             "notes": sorted(notes)}, self._idem_checkpoint_now)
+        self._idem.transact(
+            {
+                "operation": operation,
+                "rows": rows,
+                "kv": kv,
+                "markers": markers,
+                "notes": sorted(notes),
+            },
+            self._idem_checkpoint_now,
+        )
 
     def _v2_members(self, row_id: str, metadata: Dict[str, Any]) -> Dict[str, str]:
         """{original chunk id: its note key} for every v2 original whose content this row holds. A consolidation
         survivor lists them in v2_members (only the store writes it: callers cannot, idem_v2.INTERNAL_KEYS); any
         other v2 row holds only itself. 1C r3 (Keel F4): every listed member must be planned by its note's plan
-        receipt, and a v2 survivor must list itself; anything else refuses the transition."""
+        receipt, and a v2 survivor must list itself; anything else refuses the transition.
+        """
         raw = (metadata or {}).get("v2_members")
         if raw is not None:
             members = json.loads(raw) if isinstance(raw, str) else raw
-            if (not isinstance(members, dict) or (idem_v2.is_v2(row_id) and row_id not in members)
-                    or self._idem is None or not all(
-                        idem_v2.is_v2(k) and self._idem.plan_lists(v, k) for k, v in members.items())):
-                raise RuntimeError(f"row {row_id} has a v2_members list its plan receipts do not back")
+            if (
+                not isinstance(members, dict)
+                or (idem_v2.is_v2(row_id) and row_id not in members)
+                or self._idem is None
+                or not all(
+                    idem_v2.is_v2(k) and self._idem.plan_lists(v, k)
+                    for k, v in members.items()
+                )
+            ):
+                raise RuntimeError(
+                    f"row {row_id} has a v2_members list its plan receipts do not back"
+                )
             return dict(members)
         if idem_v2.is_v2(row_id) and (metadata or {}).get("v2_note_key"):
             return {row_id: metadata["v2_note_key"]}
         return {}
 
-    def _v2_lineage(self, row_id: str, metadata: Dict[str, Any], state: str) -> Dict[str, Dict[str, Any]]:
+    def _v2_lineage(
+        self, row_id: str, metadata: Dict[str, Any], state: str
+    ) -> Dict[str, Dict[str, Any]]:
         """F4: the lineage markers of every original this row holds once the row is in `state`. Originals of a
-        survivor stay 'consolidated' while it is a vector row; in a KV state each names the survivor's KV key."""
+        survivor stay 'consolidated' while it is a vector row; in a KV state each names the survivor's KV key.
+        """
         survivor = "v2_members" in (metadata or {})
         marks = {}
         for cid in self._v2_members(row_id, metadata):
@@ -175,14 +215,22 @@ class MemoryLifecycleManager(StageTransitionsMixin, ConsolidationMixin):
                 if cid != row_id:
                     mark["via"] = row_id
             else:
-                mark = idem_v2.marker(cid, "consolidated" if survivor else state, [row_id])
+                mark = idem_v2.marker(
+                    cid, "consolidated" if survivor else state, [row_id]
+                )
             marks[cid] = mark
         return marks
 
     def _v2_row(self, chunk_id: str) -> Dict[str, Any]:
-        row = self._idem.rows([chunk_id]).get(chunk_id) if self._idem is not None else None
+        row = (
+            self._idem.rows([chunk_id]).get(chunk_id)
+            if self._idem is not None
+            else None
+        )
         if row is None:
-            raise RuntimeError(f"v2 row {chunk_id} could not be read from both vector authorities")
+            raise RuntimeError(
+                f"v2 row {chunk_id} could not be read from both vector authorities"
+            )
         return row
 
     def _v2_document_vector(self, text: str) -> List[float]:
@@ -193,9 +241,13 @@ class MemoryLifecycleManager(StageTransitionsMixin, ConsolidationMixin):
         manifest = self._idem.manifest()
         spec = idem_v2.embedder_spec(self.embedding_pipeline, len(vector))
         idem_v2.conform(spec, [vector])
-        if manifest is not None and idem_v2.canonical(spec) != idem_v2.canonical(manifest["spec"]):
-            raise RuntimeError(f"embedder {spec['model_id']} is not the active generation's "
-                               f"{manifest['spec']['model_id']}")
+        if manifest is not None and idem_v2.canonical(spec) != idem_v2.canonical(
+            manifest["spec"]
+        ):
+            raise RuntimeError(
+                f"embedder {spec['model_id']} is not the active generation's "
+                f"{manifest['spec']['model_id']}"
+            )
         return vector
 
     @guarded_mutation
@@ -234,7 +286,9 @@ class MemoryLifecycleManager(StageTransitionsMixin, ConsolidationMixin):
         Returns:
             True if rekindled successfully, False otherwise
         """
-        if idem_v2.is_v2(chunk_id):  # 1C: a v2 archive holds its full text; no file read, no summary
+        if idem_v2.is_v2(
+            chunk_id
+        ):  # 1C: a v2 archive holds its full text; no file read, no summary
             return self._idem_rehydrate(chunk_id)
         # Retrieve summary and metadata
         summary, metadata_str = self._get_archived_data(chunk_id)
@@ -455,11 +509,13 @@ class MemoryLifecycleManager(StageTransitionsMixin, ConsolidationMixin):
         # KVStore exposes list_keys(prefix), not keys()
         try:
             for stage in ["archived", "rehydratable"]:
-                stats[stage] = len([
-                    key
-                    for key in self.kv_store.list_keys(f"{stage}:", strict=True)
-                    if key.startswith(f"{stage}:") and ":metadata" not in key
-                ])
+                stats[stage] = len(
+                    [
+                        key
+                        for key in self.kv_store.list_keys(f"{stage}:", strict=True)
+                        if key.startswith(f"{stage}:") and ":metadata" not in key
+                    ]
+                )
         except Exception as e:
             logger.error(f"Failed to query KV store: {e}")
             stats["error"] = f"KV store query failed: {e}"

@@ -22,6 +22,22 @@ sys.path.insert(0, str(tests_path))
 pytest_plugins = ["fixtures.real_services"]
 
 
+def pytest_collection_modifyitems(config, items):
+    """Tests marked requires_cuda load the pinned embedder, which has no CPU fallback (1A). Without CUDA they are
+    skipped by that mark and by nothing else: an unmarked test that meets a device error fails on every machine, so
+    a wrong device configuration cannot pass as missing hardware."""
+    marked = [item for item in items if item.get_closest_marker("requires_cuda")]
+    if not marked:
+        return
+    import torch
+
+    if torch.cuda.is_available():
+        return
+    skip = pytest.mark.skip(reason="pinned embedder needs CUDA (no CPU fallback)")
+    for item in marked:
+        item.add_marker(skip)
+
+
 @pytest.fixture(scope="session", autouse=True)
 def _isolate_data_dir():
     """Point the default data dir at a writable temp location when the env
@@ -38,7 +54,8 @@ def _release_chroma_backends(tmp_path_factory):
     Chroma flake lane: chromadb keeps one backend per folder for the life of the process (about 15 threads and
     7 MB each, growing). Never released, a full unit run ended with 107 backends, 1595 threads and 11.2 GB private
     memory, and one run failed with SQLite "out of memory" while opening a backend. Kept: backends made before the
-    test, outside the temp folders, or on the session's MEMORY_MCP_DATA_DIR (shared singletons may live there)."""
+    test, outside the temp folders, or on the session's MEMORY_MCP_DATA_DIR (shared singletons may live there).
+    """
     try:
         from chromadb.api.client import SharedSystemClient
     except ImportError:

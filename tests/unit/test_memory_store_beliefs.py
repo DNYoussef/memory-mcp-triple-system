@@ -62,7 +62,8 @@ def _monkeypatch(monkeypatch):
 
 def service(tmp_path, own_store=True, **kw):
     """Ingestion on a real idempotent store in tmp_path (1C) and a real BeliefStore.
-    own_store=False leaves the store to be opened lazily next to the KVStore (agent_kv.db)."""
+    own_store=False leaves the store to be opened lazily next to the KVStore (agent_kv.db).
+    """
     entities = MagicMock()
     entities.extract_entities.return_value = [{"text": "Nick"}]
     entities.add_entities_to_graph.return_value = {
@@ -70,7 +71,9 @@ def service(tmp_path, own_store=True, **kw):
         "relationships_created": 0,
         "entity_types": [],
     }
-    svc = v2_service(tmp_path, _MP["mp"], entity_service=entities, chunker=ParagraphChunker(), **kw)
+    svc = v2_service(
+        tmp_path, _MP["mp"], entity_service=entities, chunker=ParagraphChunker(), **kw
+    )
     if own_store:
         svc._belief_store = BeliefStore(str(tmp_path / "agent_kv.db"))
     return svc
@@ -206,9 +209,13 @@ def test_bad_belief_still_stores_memory(tmp_path, monkeypatch):
 
     # 1C: a NaN has no exact JSON form, so the note's metadata cannot be frozen: the whole call is refused as
     # invalid and nothing is stored (pre-1C stored the memory and rejected only that entry)
-    out = stdio(svc, "three", {**TAGS, "beliefs": [belief("k.nan", reliability=float("nan"))]})
+    out = stdio(
+        svc, "three", {**TAGS, "beliefs": [belief("k.nan", reliability=float("nan"))]}
+    )
     assert out["isError"] is True and "Invalid metadata" in out["content"][0]["text"]
-    assert chroma_rows(svc) == 2 and not rows(svc, "SELECT 1 FROM assertions WHERE belief_key='k.nan'")
+    assert chroma_rows(svc) == 2 and not rows(
+        svc, "SELECT 1 FROM assertions WHERE belief_key='k.nan'"
+    )
 
 
 def test_belief_errors_are_sanitized_and_capped(tmp_path, monkeypatch):
@@ -325,7 +332,9 @@ def test_independent_sources_still_count(tmp_path, monkeypatch):
     freeze(monkeypatch, T15)
     svc = service(tmp_path)
     for ref in ("gmail:sent:a", "gmail:sent:b"):
-        svc.ingest(f"check {ref}", {"beliefs": [belief("k.two", kind="fact", source_ref=ref)]})
+        svc.ingest(
+            f"check {ref}", {"beliefs": [belief("k.two", kind="fact", source_ref=ref)]}
+        )
     assert math.isclose(
         svc._belief_store.probability("k.two", T15), 0.997238, abs_tol=1e-6
     )
@@ -364,10 +373,16 @@ def test_mentions_multi_chunk_and_external_ref(tmp_path, monkeypatch):
     freeze(monkeypatch, T15)
     svc = service(tmp_path)
     p1 = svc.ingest(
-        THREE, {"when": "p1", "beliefs": [note_entry("k.p1", quote="price sheet still  UNSENT")]}
+        THREE,
+        {
+            "when": "p1",
+            "beliefs": [note_entry("k.p1", quote="price sheet still  UNSENT")],
+        },
     )
     p2 = svc.ingest(THREE, {"when": "p2", "beliefs": [note_entry("k.p2")]})
-    p3 = svc.ingest(THREE, {"when": "p3", "beliefs": [note_entry("k.p3", quote="pricing deck")]})
+    p3 = svc.ingest(
+        THREE, {"when": "p3", "beliefs": [note_entry("k.p3", quote="pricing deck")]}
+    )
     p4 = svc.ingest("price sheet still unsent", {"beliefs": [note_entry("k.p4")]})
     assert p1["chunks_stored"] == 3
     assert by_chunk(svc, p1, "k.p1") == [0, 1, 0]
@@ -398,7 +413,7 @@ def test_mentions_multi_chunk_and_external_ref(tmp_path, monkeypatch):
             "when": "ref",
             "beliefs": [
                 note_entry("k.ref", quote="price sheet", source_ref="gmail:sent:x")
-            ]
+            ],
         },
     )
     got = conn.execute(
@@ -508,7 +523,9 @@ def test_no_beliefs_response_unchanged_and_no_tables(tmp_path, monkeypatch):
     result = svc.ingest("plain memory", dict(TAGS))
     assert set(result) == MAIN_RESULT_KEYS
 
-    out = stdio(svc, "plain memory two", dict(TAGS))  # 1C: the same note again would reply "already stored"
+    out = stdio(
+        svc, "plain memory two", dict(TAGS)
+    )  # 1C: the same note again would reply "already stored"
     assert set(out) == {"content", "isError", "tags_auto_filled"}
     assert out["content"][0]["text"] == (
         "Stored memory: plain memory two...\nTagged: WHO=unknown, PROJECT=p\n"
@@ -672,14 +689,29 @@ def test_schema_accepts_what_the_store_accepts():
     from src.mcp.tool_registry import _memory_store_tool
 
     schema = _memory_store_tool()["inputSchema"]
-    for meta in ({"project": "alpha"}, {"project": ["alpha", "beta"]}, {"why": {"reason": "x"}}, {"why": None}, {"who": None}, {"who": 7}, {"who": False}, {"who": []}, {"who": {}}):
+    for meta in (
+        {"project": "alpha"},
+        {"project": ["alpha", "beta"]},
+        {"why": {"reason": "x"}},
+        {"why": None},
+        {"who": None},
+        {"who": 7},
+        {"who": False},
+        {"who": []},
+        {"who": {}},
+    ):
         jsonschema.validate({"text": "note", "metadata": meta}, schema)
-    for meta in ({"project": 7}, {"project": ["alpha", 7]}):  # control: the schema can refuse
+    for meta in (
+        {"project": 7},
+        {"project": ["alpha", 7]},
+    ):  # control: the schema can refuse
         with pytest.raises(jsonschema.ValidationError):
             jsonschema.validate({"text": "note", "metadata": meta}, schema)
 
 
-def test_partial_failure_retry_keeps_rejections_and_skips_done_entries(tmp_path, monkeypatch):
+def test_partial_failure_retry_keeps_rejections_and_skips_done_entries(
+    tmp_path, monkeypatch
+):
     """F2: one good entry and one rejected. A retry reports the rejection again and records nothing twice."""
     freeze(monkeypatch, T15)
     svc = service(tmp_path)
@@ -697,17 +729,35 @@ def test_retry_records_an_entry_that_became_valid(tmp_path, monkeypatch):
     frozen time; the entry already recorded is skipped."""
     freeze(monkeypatch, T12)
     svc = service(tmp_path)
-    pending = {"key": "k.pending", "value": True, "source_type": "witnessed"}  # a new key without a claim
+    pending = {
+        "key": "k.pending",
+        "value": True,
+        "source_type": "witnessed",
+    }  # a new key without a claim
     meta = {"beliefs": [belief("k.good"), pending]}
     first = svc.ingest("dependent note", meta)
-    assert first["beliefs"]["recorded"] == 1 and "needs a claim" in first["beliefs"]["errors"][0]
+    assert (
+        first["beliefs"]["recorded"] == 1
+        and "needs a claim" in first["beliefs"]["errors"][0]
+    )
     freeze(monkeypatch, T15)
-    assert svc.ingest("create pending", {"beliefs": [belief("k.pending")]})["beliefs"]["recorded"] == 1
+    assert (
+        svc.ingest("create pending", {"beliefs": [belief("k.pending")]})["beliefs"][
+            "recorded"
+        ]
+        == 1
+    )
     again = svc.ingest("dependent note", meta)["beliefs"]
     assert again == {"recorded": 1, "errors": [], "already_recorded": 1}
-    got = rows(svc, "SELECT chunk_id, recorded_at FROM assertions WHERE belief_key='k.pending'")
+    got = rows(
+        svc, "SELECT chunk_id, recorded_at FROM assertions WHERE belief_key='k.pending'"
+    )
     assert (first["chunk_id"], "2026-10-14T12:00:00.000000Z") in got
-    assert svc.ingest("dependent note", meta)["beliefs"] == {"recorded": 0, "errors": [], "already_recorded": 2}
+    assert svc.ingest("dependent note", meta)["beliefs"] == {
+        "recorded": 0,
+        "errors": [],
+        "already_recorded": 2,
+    }
 
 
 # ---- Keel merge audit round 2: completion is a receipt per entry, never inferred from matching rows

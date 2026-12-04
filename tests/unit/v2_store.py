@@ -25,7 +25,10 @@ class FakeEmbedder:
 
     def encode(self, texts):
         self.calls.append(list(texts))
-        return [[0.25, 0.5, float(len(t) % 7 + 1), 1.0, 0.0, 0.0, 0.0, float(len(t) % 3)] for t in texts]
+        return [
+            [0.25, 0.5, float(len(t) % 7 + 1), 1.0, 0.0, 0.0, 0.0, float(len(t) % 3)]
+            for t in texts
+        ]
 
 
 def pin_clock(monkeypatch, iso):
@@ -35,7 +38,15 @@ def pin_clock(monkeypatch, iso):
     return fixed
 
 
-def v2_service(tmp_path, monkeypatch, embedder=None, entity_service=None, chunker=None, kv=True, **kw):
+def v2_service(
+    tmp_path,
+    monkeypatch,
+    embedder=None,
+    entity_service=None,
+    chunker=None,
+    kv=True,
+    **kw,
+):
     """MemoryIngestionService on real stores in tmp_path. kv=True opens a KVStore there, so the belief store is
     opened lazily next to it (agent_kv.db), as in production."""
     monkeypatch.setenv("MEMORY_MCP_DATA_DIR", str(tmp_path))
@@ -44,9 +55,16 @@ def v2_service(tmp_path, monkeypatch, embedder=None, entity_service=None, chunke
         entity_service = MagicMock()
         entity_service.extract_entities.return_value = []
         entity_service.add_entities_to_graph.return_value = {
-            "entities_added": 0, "relationships_created": 0, "entity_types": []}
+            "entities_added": 0,
+            "relationships_created": 0,
+            "entity_types": [],
+        }
     classifier = MagicMock()
-    classifier.classify.return_value = {"tier": "hot", "decay_score": 1.0, "lifecycle_stage": "active"}
+    classifier.classify.return_value = {
+        "tier": "hot",
+        "decay_score": 1.0,
+        "lifecycle_stage": "active",
+    }
     return MemoryIngestionService(
         embedder=embedder or FakeEmbedder(),
         indexer=VectorIndexer(str(tmp_path / "chroma")),

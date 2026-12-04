@@ -27,7 +27,6 @@ import secrets
 import shutil
 import time
 from collections import Counter
-from pathlib import Path
 
 try:  # imported as the src.hooks package (tests, tools)
     from . import owner_client as oc
@@ -36,7 +35,9 @@ except ImportError:  # run as a script from the flat installed folder (the hook 
 
 BATCH_N = int(os.environ.get("MEMORY_HOOK_BATCH_N", "50"))
 IDLE_S = float(os.environ.get("MEMORY_HOOK_IDLE_S", "900"))
-STORE_TIMEOUT_S = float(os.environ.get("MEMORY_HOOK_STORE_TIMEOUT", "1800"))  # owner deadlines x its queue
+STORE_TIMEOUT_S = float(
+    os.environ.get("MEMORY_HOOK_STORE_TIMEOUT", "1800")
+)  # owner deadlines x its queue
 MAX_TEXT = 6000
 
 
@@ -52,9 +53,15 @@ def log(name, line):
 def form_batches():
     for d in oc.dirs(oc.STATE / "spool"):
         files = oc.obs_files(d)
-        while files and (len(files) >= BATCH_N or time.time() - files[-1].stat().st_mtime >= IDLE_S):
+        while files and (
+            len(files) >= BATCH_N or time.time() - files[-1].stat().st_mtime >= IDLE_S
+        ):
             take, files = files[:BATCH_N], files[BATCH_N:]
-            b = oc.STATE / "outbox" / f"{d.name}--{time.time_ns()}-{secrets.token_hex(4)}"  # same tick, new name
+            b = (
+                oc.STATE
+                / "outbox"
+                / f"{d.name}--{time.time_ns()}-{secrets.token_hex(4)}"
+            )  # same tick, new name
             b.mkdir(parents=True)
             for f in take:
                 os.replace(f, b / f.name)
@@ -67,20 +74,40 @@ def freeze(b):
         project = obs[0].get("project") or "untagged"
         tools = Counter(o.get("tool", "") for o in obs)
         changed = sorted({o["file"] for o in obs if o.get("file") and o.get("edit")})
-        lines = [f"Session activity summary (memory hooks): project {project}, client session "
-                 f"{obs[0].get('session', '')}, {obs[0]['ts'][:19]} to {obs[-1]['ts'][:19]} UTC.",
-                 f"{len(obs)} tool calls: " + ", ".join(f"{t} {n}" for t, n in tools.most_common()) +
-                 f"; errors {sum(1 for o in obs if o.get('error'))}."]
+        lines = [
+            f"Session activity summary (memory hooks): project {project}, client session "
+            f"{obs[0].get('session', '')}, {obs[0]['ts'][:19]} to {obs[-1]['ts'][:19]} UTC.",
+            f"{len(obs)} tool calls: "
+            + ", ".join(f"{t} {n}" for t, n in tools.most_common())
+            + f"; errors {sum(1 for o in obs if o.get('error'))}.",
+        ]
         if changed:
             lines.append("Files changed: " + ", ".join(changed[:30]))
         lines.append("Activity:")
-        lines += [f"[{o['ts'][11:19]}] {o.get('tool', '')}: {o.get('input', '')[:120]}"
-                  + (f" ERROR {o.get('result', '')[:80]}" if o.get("error") else "") for o in obs]
+        lines += [
+            f"[{o['ts'][11:19]}] {o.get('tool', '')}: {o.get('input', '')[:120]}"
+            + (f" ERROR {o.get('result', '')[:80]}" if o.get("error") else "")
+            for o in obs
+        ]
         text = "\n".join(lines)[:MAX_TEXT]
-        meta = {"project": project, "when": obs[0]["ts"], "why": "session activity summary (memory hooks)",
-                "hook_batch": b.name, "observations": len(obs)}
-        oc.write(p, json.dumps({"agent": obs[0].get("agent", "countersign"), "text": text, "metadata": meta},
-                                ensure_ascii=True))
+        meta = {
+            "project": project,
+            "when": obs[0]["ts"],
+            "why": "session activity summary (memory hooks)",
+            "hook_batch": b.name,
+            "observations": len(obs),
+        }
+        oc.write(
+            p,
+            json.dumps(
+                {
+                    "agent": obs[0].get("agent", "countersign"),
+                    "text": text,
+                    "metadata": meta,
+                },
+                ensure_ascii=True,
+            ),
+        )
     return json.loads(p.read_text(encoding="utf-8"))
 
 
@@ -97,17 +124,28 @@ def send(b):
         hold(b, "unknown: an earlier run sent it and got no answer")
         return True
     if not (b / "payload.json").exists() and not oc.obs_files(b):
-        shutil.rmtree(b)  # a run stopped between creating the folder and moving files into it
+        shutil.rmtree(
+            b
+        )  # a run stopped between creating the folder and moving files into it
         return True
     try:
         payload = freeze(b)
-    except (OSError, ValueError, KeyError, IndexError) as e:  # never sent: held for review, the queue goes on
+    except (
+        OSError,
+        ValueError,
+        KeyError,
+        IndexError,
+    ) as e:  # never sent: held for review, the queue goes on
         hold(b, f"unreadable batch, not sent ({type(e).__name__}: {str(e)[:120]})")
         return True
     oc.write(b / "sent", oc.now_iso())
     try:
-        reply = oc.call("memory_store", {"text": payload["text"], "metadata": payload["metadata"]},
-                        payload["agent"], STORE_TIMEOUT_S)
+        reply = oc.call(
+            "memory_store",
+            {"text": payload["text"], "metadata": payload["metadata"]},
+            payload["agent"],
+            STORE_TIMEOUT_S,
+        )
     except oc.OwnerError as e:
         if e.kind in ("down", "busy", "notoken"):  # never started: keep it as it is
             (b / "sent").unlink(missing_ok=True)
@@ -119,18 +157,24 @@ def send(b):
         hold(b, f"unknown: unexpected reply {reply[:80]!r}")
         return True
     shutil.rmtree(b)
-    log("submit.log", f"STORED {b.name} {payload['metadata']['observations']} observations; "
-                      f"{reply.splitlines()[-1][:120]}")
+    log(
+        "submit.log",
+        f"STORED {b.name} {payload['metadata']['observations']} observations; "
+        f"{reply.splitlines()[-1][:120]}",
+    )
     return True
 
 
 def main():
     import msvcrt  # Windows only, like spawn_submitter's flags; imported here so the package imports anywhere
+
     oc.STATE.mkdir(parents=True, exist_ok=True)
     fd = os.open(oc.STATE / "submit.lock", os.O_RDWR | os.O_CREAT)
     try:
         try:
-            msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)  # byte 0; held by this handle until unlocked or the process ends
+            msvcrt.locking(
+                fd, msvcrt.LK_NBLCK, 1
+            )  # byte 0; held by this handle until unlocked or the process ends
         except OSError:
             return 0  # another submitter is running
         try:
@@ -138,9 +182,13 @@ def main():
                 return 0  # first-write approval pending: nothing is formed or sent
             form_batches()
             for b in oc.dirs(oc.STATE / "outbox"):
-                if on_hold() or not send(b):  # a hold placed during a run stops it before the next batch
+                if on_hold() or not send(
+                    b
+                ):  # a hold placed during a run stops it before the next batch
                     break
-        except Exception as e:  # a hook helper never raises into the client; the spool stays where it is
+        except (
+            Exception
+        ) as e:  # a hook helper never raises into the client; the spool stays where it is
             log("submit.log", f"ERROR {type(e).__name__}: {str(e)[:160]}")
         finally:
             try:  # closing the handle below releases it too; unlocking first frees it without delay

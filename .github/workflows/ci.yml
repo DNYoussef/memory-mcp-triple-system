@@ -24,5 +24,15 @@ jobs:
       - name: Run tests
         run: pytest
 
-      - name: Tri-tier acceptance gate
-        run: python scripts/gate_tri_tier.py
+      # The gate stores real memories, and the pinned embedder runs on a GPU only. Exit 2 means the script measured
+      # nothing because this runner has no CUDA. That is tolerated here and reported as a warning. It is not
+      # acceptance: acceptance is a GREEN from a machine with a GPU.
+      - name: Tri-tier acceptance gate (NOT RUN where CUDA is absent)
+        run: |
+          rc=0
+          python scripts/gate_tri_tier.py || rc=$?
+          if [ "$rc" -eq 2 ]; then
+            echo "::warning title=Tri-tier acceptance gate NOT RUN::No CUDA on this runner, so the three tiers were not measured. Acceptance needs a GREEN from a machine with a GPU."
+            exit 0
+          fi
+          exit "$rc"

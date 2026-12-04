@@ -15,7 +15,7 @@ except ImportError:  # run as a script from the flat installed folder (the hook 
     import owner_client as oc
 
 SCAN = 50  # newest observation files read at most
-SHOW = 8   # of which this many from this project are matched against the prompt (the old get_observations limit)
+SHOW = 8  # of which this many from this project are matched against the prompt (the old get_observations limit)
 
 
 def _emit(context: str) -> None:
@@ -30,7 +30,12 @@ def _emit(context: str) -> None:
 
 
 def recent(project):
-    files = [f for top in ("spool", "outbox") for d in oc.dirs(oc.STATE / top) for f in oc.obs_files(d)]
+    files = [
+        f
+        for top in ("spool", "outbox")
+        for d in oc.dirs(oc.STATE / top)
+        for f in oc.obs_files(d)
+    ]
     files.sort(key=lambda p: int(p.name.split("-", 1)[0]), reverse=True)
     out = []
     for f in files[:SCAN]:
@@ -56,10 +61,17 @@ def main() -> None:
         return
     words = [w.lower() for w in prompt.split() if len(w) > 3]
     project = os.path.basename(payload.get("cwd") or os.getcwd())
-    hits = [o for o in recent(project) if any(w in (o.get("input", "") + o.get("tool", "")).lower() for w in words)]
+    hits = [
+        o
+        for o in recent(project)
+        if any(w in (o.get("input", "") + o.get("tool", "")).lower() for w in words)
+    ]
     if hits:
         lines = ["## Possibly relevant prior activity"]
-        lines += [f"  [{o.get('ts', '')[:16]}] {o.get('tool', '')}: {o.get('input', '')[:120]}" for o in hits[:5]]
+        lines += [
+            f"  [{o.get('ts', '')[:16]}] {o.get('tool', '')}: {o.get('input', '')[:120]}"
+            for o in hits[:5]
+        ]
         _emit("\n".join(lines))
 
 

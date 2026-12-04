@@ -24,6 +24,8 @@ from src.belief_web.solver import CLAMP_L, logit, sigmoid
 from src.mcp.request_router import handle_bayesian_inference
 from tests.unit.v2_store import pin_clock, v2_service
 
+pytestmark = pytest.mark.requires_cuda  # loads the pinned embedder (tests/conftest.py)
+
 T15 = "2026-10-14T15:00:00Z"
 PILOT, RAILWAY = "guardspine.paid_pilot.exists", "guardspine.railway.incident"
 PILOT_QUERY = "Do we have any paid pilots for GuardSpine yet?"
@@ -34,7 +36,9 @@ TABLES = ("belief_seq", "beliefs", "assertions", "edges", "aliases")
 def embedder():
     from src.indexing.embedding_pipeline import DocumentEmbedder, get_embedder
 
-    return DocumentEmbedder(get_embedder)  # the shared pinned model, DOCUMENT prompt (as the router passes it)
+    return DocumentEmbedder(
+        get_embedder
+    )  # the shared pinned model, DOCUMENT prompt (as the router passes it)
 
 
 @pytest.fixture
@@ -47,7 +51,9 @@ def web(tmp_path, embedder, monkeypatch):
     tool = SimpleNamespace(
         config={"belief_web": {"backend": "belief_web"}},
         nexus_processor=None,  # the legacy engine is never reached
-        graph_service=SimpleNamespace(ensure_loaded=lambda: None),  # loaded, as in production
+        graph_service=SimpleNamespace(
+            ensure_loaded=lambda: None
+        ),  # loaded, as in production
         vector_search_tool=SimpleNamespace(embedder=embedder._provider()),
         kv_store=SimpleNamespace(db_path=tmp_path / "agent_kv.db"),
         _ingestion_service=svc,
@@ -63,7 +69,8 @@ def record(tool, key, claim, value=True, source_type="witnessed", **kw):
     entry = {"key": key, "claim": claim, "value": value, "source_type": source_type}
     # each call is a new note (1C: the same note with other beliefs would be a conflict)
     out = tool._ingestion_service.ingest(
-        f"note {next(_notes)} about {key}", {"beliefs": [{**entry, "observed_at": T15, **kw}]}
+        f"note {next(_notes)} about {key}",
+        {"beliefs": [{**entry, "observed_at": T15, **kw}]},
     )
     assert out["beliefs"] == {"recorded": 1, "errors": []}, out["beliefs"]
 
@@ -262,7 +269,9 @@ def test_output_shape_backward_compatible(web):
     )
     net = MagicMock()
     net.nodes.return_value = ["guardspine", "igor"]
-    web.graph_service = SimpleNamespace(ensure_loaded=lambda: None)  # the deployed router loads the graph first
+    web.graph_service = SimpleNamespace(
+        ensure_loaded=lambda: None
+    )  # the deployed router loads the graph first
     web._build_bayesian_network = lambda graph: net
     out = handle_bayesian_inference(
         {"query": "GuardSpine", "evidence": {"igor": True, "nope": True}}, web
@@ -385,7 +394,9 @@ def test_first_read_never_creates_tables(tmp_path, embedder):
         tool = SimpleNamespace(
             config={"belief_web": {"backend": "belief_web"}},
             # an indexer, so the old path really builds its write store
-            vector_search_tool=SimpleNamespace(embedder=embedder._provider(), indexer=MagicMock()),
+            vector_search_tool=SimpleNamespace(
+                embedder=embedder._provider(), indexer=MagicMock()
+            ),
             kv_store=SimpleNamespace(db_path=path),
         )
         payload, is_error = ask(tool, query=PILOT_QUERY)

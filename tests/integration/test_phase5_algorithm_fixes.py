@@ -23,6 +23,7 @@ from src.indexing.embedding_pipeline import (  # noqa: E402
 class TestB31SimilarityScores:
     """Test B3.1: Similarity scores normalized to [0, 1] range."""
 
+    @pytest.mark.requires_cuda
     def test_vector_search_scores_normalized(self, tmp_path):
         """Verify vector search returns scores in [0, 1]."""
         from src.mcp.tools.vector_search import VectorSearchTool
@@ -75,6 +76,7 @@ class TestB31SimilarityScores:
 class TestB32CosineSimilarity:
     """Test B3.2: Proper cosine similarity calculation."""
 
+    @pytest.mark.requires_cuda
     def test_cosine_similarity_with_embeddings(self):
         """Verify cosine similarity uses embeddings when available."""
         from src.nexus.processor import NexusProcessor

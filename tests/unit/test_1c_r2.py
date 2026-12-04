@@ -15,25 +15,36 @@ from src.indexing.vector_indexer import VectorIndexer, resolve_persist_dir
 from src.memory.lifecycle_manager import MemoryLifecycleManager
 from src.services.graph_service import GraphService
 from src.services.memory_ingestion_service import MemoryIngestionService
-from src.stores import idem_v2
 from src.stores.event_log import EventLog
 from src.stores.kv_store import KVStore
 
 WIDTH = 8
 META = {"project": ["alpha"], "who": "unit:r2", "why": "round 2", "bead": "lane-r2"}
-NOTES = ["Alice keeps the first observation.", "Bob keeps the second observation.",
-         "Carol keeps the third observation."]
+NOTES = [
+    "Alice keeps the first observation.",
+    "Bob keeps the second observation.",
+    "Carol keeps the third observation.",
+]
 
 
 def spec(model="unit-fixture", width=WIDTH, normalization="none"):
-    return {"model_id": model, "revision": "r1", "dimension": width, "dtype": "float32-le",
-            "normalization": normalization, "truncation": "none", "prompt_name": "document"}
+    return {
+        "model_id": model,
+        "revision": "r1",
+        "dimension": width,
+        "dtype": "float32-le",
+        "normalization": normalization,
+        "truncation": "none",
+        "prompt_name": "document",
+    }
 
 
 class Embedder:
     """Every text gets the same vector: every pair of notes is a consolidation candidate."""
 
-    def __init__(self, model="unit-fixture", width=WIDTH, value=0.5, normalization="none"):
+    def __init__(
+        self, model="unit-fixture", width=WIDTH, value=0.5, normalization="none"
+    ):
         self.spec, self.value, self.calls = spec(model, width, normalization), value, 0
 
     def encode(self, texts):
@@ -45,7 +56,11 @@ class Entities:
     def add_entities_to_graph(self, cid, text, graph):
         graph.add_entity_node("entity:r2", "PERSON", {"text": "Alice"})
         graph.add_relationship(cid, "entity:r2", "mentions")
-        return {"entities_added": 1, "relationships_created": 1, "entity_types": ["PERSON"]}
+        return {
+            "entities_added": 1,
+            "relationships_created": 1,
+            "entity_types": ["PERSON"],
+        }
 
 
 class Crash(BaseException):
@@ -68,10 +83,20 @@ def make(env):
         kv = KVStore(str(env / "agent_kv.db"))
         embed = embed or Embedder()
         life = MemoryLifecycleManager(index, kv, embed)
-        svc = MemoryIngestionService(embed, index, GraphService(str(env)), Entities(), None, life,
-                                     EventLog(str(env / "events.db")), None, kv)
+        svc = MemoryIngestionService(
+            embed,
+            index,
+            GraphService(str(env)),
+            Entities(),
+            None,
+            life,
+            EventLog(str(env / "events.db")),
+            None,
+            kv,
+        )
         svc._run_lifecycle_maintenance = lambda: None
         return svc
+
     return build
 
 
@@ -121,12 +146,17 @@ def test_every_consolidated_record_names_the_current_survivor(make, env):
     # four similar notes: pass 1 merges two disjoint pairs, pass 2 merges the survivors, so one pair's merged-away
     # original would keep naming a survivor that was itself merged away
     svc = make()
-    ids = [store(svc, f"Note {i} keeps an observation.", who=f"unit:{i}") for i in range(4)]
+    ids = [
+        store(svc, f"Note {i} keeps an observation.", who=f"unit:{i}") for i in range(4)
+    ]
     assert consolidate_all(svc._lifecycle_manager) == 3
     (survivor,) = svc._indexer.collection.get()["ids"]
     for cid in ids:
         if cid != survivor:
-            assert json.loads(svc._kv_store.get(f"consolidated:{cid}"))["survivor"] == survivor
+            assert (
+                json.loads(svc._kv_store.get(f"consolidated:{cid}"))["survivor"]
+                == survivor
+            )
 
 
 # ---------------------------------------------------------------- F4: lifecycle of a survivor
@@ -143,17 +173,27 @@ def test_survivor_demote_archive_rehydrate_compose_lineage(make, env):
     assert life.archive_demoted_chunks(-1) == 1
     for text, who in ((NOTES[0], "unit:a"), (NOTES[1], "unit:b")):
         assert repeat(make, text, who=who) == ("archived", [])
-    assert life.rekindle_archived([], other) is True  # rehydrating through the merged-away original
+    assert (
+        life.rekindle_archived([], other) is True
+    )  # rehydrating through the merged-away original
     rows = svc._indexer.collection.get()
-    assert rows["ids"] == [survivor] and all(t in rows["documents"][0] for t in NOTES[:2])
+    assert rows["ids"] == [survivor] and all(
+        t in rows["documents"][0] for t in NOTES[:2]
+    )
     for text, who in ((NOTES[0], "unit:a"), (NOTES[1], "unit:b")):
         assert repeat(make, text, who=who) == ("consolidated", [survivor])
 
 
 def test_mixed_legacy_and_v2_merge_keeps_a_v2_survivor(make, env):
     svc = make()
-    svc._indexer.collection.add(ids=["legacy-1"], documents=["Legacy note text."], embeddings=[[0.5] * WIDTH],
-                                metadatas=[{"stage": "active", "last_accessed_ts": 0.0, "file_path": "/legacy.md"}])
+    svc._indexer.collection.add(
+        ids=["legacy-1"],
+        documents=["Legacy note text."],
+        embeddings=[[0.5] * WIDTH],
+        metadatas=[
+            {"stage": "active", "last_accessed_ts": 0.0, "file_path": "/legacy.md"}
+        ],
+    )
     cid = store(svc, NOTES[0])
     life = svc._lifecycle_manager
     assert consolidate_all(life) == 1
@@ -170,13 +210,18 @@ def test_event_payload_must_match_the_plan_exactly(make, env, tamper):
     svc = make()
     cid = store(svc, NOTES[0])
     with sqlite3.connect(env / "events.db") as con:
-        (data,) = con.execute("SELECT data FROM event_log WHERE event_type='chunk_added'").fetchone()
+        (data,) = con.execute(
+            "SELECT data FROM event_log WHERE event_type='chunk_added'"
+        ).fetchone()
         data = json.loads(data)
         if tamper == "extra-id":
             data["chunk_ids"] = [cid, "mc2:" + "0" * 64]
         else:
             data["v2_note_key"] = "mi2:" + "0" * 64
-        con.execute("UPDATE event_log SET data=? WHERE event_type='chunk_added'", (json.dumps(data),))
+        con.execute(
+            "UPDATE event_log SET data=? WHERE event_type='chunk_added'",
+            (json.dumps(data),),
+        )
     reply = make().ingest(NOTES[0], dict(META))
     assert reply["success"] is False and reply["status"] == "uncertain"
 
@@ -184,7 +229,12 @@ def test_event_payload_must_match_the_plan_exactly(make, env, tamper):
 # ---------------------------------------------------------------- F3: query refusal, explicit verifier
 def test_query_without_provenance_is_refused(env):
     index = VectorIndexer(str(env / "chroma"))
-    index.collection.add(ids=["x"], documents=["x"], embeddings=[[0.5] * WIDTH], metadatas=[{"stage": "active"}])
+    index.collection.add(
+        ids=["x"],
+        documents=["x"],
+        embeddings=[[0.5] * WIDTH],
+        metadatas=[{"stage": "active"}],
+    )
     with pytest.raises(ep.EmbeddingProvenanceError):
         index.search_similar([0.5] * WIDTH, top_k=1)
 
@@ -197,8 +247,12 @@ def test_injected_embedder_verifies_queries_and_the_collection_record(make, env)
     with pytest.raises(ep.EmbeddingDimensionError):
         svc._indexer.search_similar([0.5] * (WIDTH + 1), top_k=1)
     col = svc._indexer.collection
-    col.modify(metadata={**{k: v for k, v in col.metadata.items() if not k.startswith("hnsw:")},
-                         "embedding_model": "another-model"})
+    col.modify(
+        metadata={
+            **{k: v for k, v in col.metadata.items() if not k.startswith("hnsw:")},
+            "embedding_model": "another-model",
+        }
+    )
     with pytest.raises(ep.CollectionModelMismatchError):
         svc._indexer.search_similar(Embedder().encode(["q"])[0], top_k=1)
 
@@ -221,8 +275,13 @@ def test_inconsistent_config_pair_is_refused(tmp_path, monkeypatch):
 
     monkeypatch.delenv("MEMORY_MCP_DATA_DIR", raising=False)
     monkeypatch.delenv("CHROMA_PERSIST_DIR", raising=False)
-    config = {"embeddings": {}, "storage": {"data_dir": str(tmp_path / "a"),
-                                            "vector_db": {"persist_directory": str(tmp_path / "b" / "chroma")}}}
+    config = {
+        "embeddings": {},
+        "storage": {
+            "data_dir": str(tmp_path / "a"),
+            "vector_db": {"persist_directory": str(tmp_path / "b" / "chroma")},
+        },
+    }
     with pytest.raises(ValueError):
         service_wiring._get_data_dir(config)
     with pytest.raises(ValueError):
@@ -255,6 +314,7 @@ def crash_at(life, step):
     def hook(name):
         if name == step:
             raise Crash()
+
     life._idem_lifecycle_checkpoint = hook
 
 
@@ -269,7 +329,9 @@ def test_migration_settles_an_interrupted_rehydrate_first(make, env):
     new = Embedder("unit-fixture-2", width=5, value=0.25)
     assert svc._idem_migrate("g2", new)["success"]
     assert not (env / "lifecycle-v2" / "pending.json").exists()
-    assert repeat(lambda: make(Embedder("unit-fixture-2", width=5, value=0.25)), NOTES[0]) == ("active", [cid])
+    assert repeat(
+        lambda: make(Embedder("unit-fixture-2", width=5, value=0.25)), NOTES[0]
+    ) == ("active", [cid])
     got = svc._indexer.collection.get(ids=[cid], include=["embeddings"])
     assert [round(float(x), 6) for x in got["embeddings"][0]] == [0.25] * 5
 

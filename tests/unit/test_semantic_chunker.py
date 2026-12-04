@@ -59,6 +59,7 @@ It should be processed correctly."""
         with pytest.raises(ValueError):
             SemanticChunker(min_chunk_size=200, max_chunk_size=100)
 
+    @pytest.mark.requires_cuda
     def test_chunk_file(self, chunker, sample_markdown):
         """Test chunking a markdown file."""
         chunks = chunker.chunk_file(sample_markdown)
@@ -68,6 +69,7 @@ It should be processed correctly."""
         assert all("file_path" in chunk for chunk in chunks)
         assert all("chunk_index" in chunk for chunk in chunks)
 
+    @pytest.mark.requires_cuda
     def test_extract_frontmatter(self, chunker, sample_markdown):
         """Test frontmatter extraction."""
         chunks = chunker.chunk_file(sample_markdown)
@@ -77,6 +79,7 @@ It should be processed correctly."""
         assert "title" in metadata
         assert metadata["title"] == "Test Document"
 
+    @pytest.mark.requires_cuda
     def test_remove_frontmatter(self, chunker, sample_markdown):
         """Test frontmatter removal."""
         chunks = chunker.chunk_file(sample_markdown)

@@ -20,6 +20,8 @@ from src.indexing.embedding_pipeline import (  # noqa: E402
     get_embedder,
 )
 
+pytestmark = pytest.mark.requires_cuda  # loads the pinned embedder (tests/conftest.py)
+
 
 class TestEndToEndVectorSearch:
     """Integration tests for complete vector search workflow with ChromaDB."""
@@ -50,9 +52,13 @@ Second section with different semantic content about embeddings.
         return file_path
 
     @pytest.fixture
-    def chroma_persist_dir(self, tmp_path):
+    def chroma_persist_dir(self, tmp_path, monkeypatch):
         """Create temporary ChromaDB persist directory."""
-        persist_dir = tmp_path / "chroma_test"
+        # One store per process (1C): an explicit Chroma folder must be the configured one. For the life of the test
+        # its temp folder is the data directory, and the store is that directory's chroma folder.
+        monkeypatch.setenv("MEMORY_MCP_DATA_DIR", str(tmp_path))
+        monkeypatch.delenv("CHROMA_PERSIST_DIR", raising=False)
+        persist_dir = tmp_path / "chroma"
         persist_dir.mkdir()
         return str(persist_dir)
 

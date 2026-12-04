@@ -8,27 +8,53 @@ A fixture embedder and entity service stand in for the models; nothing is loaded
 import pytest
 
 from src.services.graph_service import GraphService
-from tests.unit.test_1c_r2 import META, NOTES, env, make  # noqa: F401  (env and make are fixtures)
+from tests.unit.test_1c_r2 import (
+    META,
+    NOTES,
+    env,  # noqa: F401  (fixture)
+    make,  # noqa: F401  (fixture)
+)
 
 
 def persisted_target(env, **attrs):
     graph = GraphService(str(env))
-    graph.get_graph().add_node("entity:r2", **attrs)  # the fixture extraction links every note to entity:r2
+    graph.get_graph().add_node(
+        "entity:r2", **attrs
+    )  # the fixture extraction links every note to entity:r2
     assert graph.save_graph(force=True)
 
 
 def nothing_written(env):
-    v2 = [p for d in ("ingestion-v2", "generations") for p in (env / d).rglob("*") if p.is_file()]
+    v2 = [
+        p
+        for d in ("ingestion-v2", "generations")
+        for p in (env / d).rglob("*")
+        if p.is_file()
+    ]
     return not v2 and not (env / "active-generation.json").exists()
 
 
-@pytest.mark.parametrize("attrs", [
-    {"entity_type": "PERSON", "metadata": {}},                    # no type
-    {"type": "chunk", "entity_type": "PERSON", "metadata": {}},   # a chunk node under the entity id
-    {"type": "entity", "entity_type": "", "metadata": {}},       # empty entity_type
-    {"type": "entity", "metadata": {}},                          # no entity_type
-    {"type": "entity", "entity_type": 7, "metadata": {}},        # non-string entity_type
-], ids=["no-type", "chunk-node", "empty-entity-type", "no-entity-type", "int-entity-type"])
+@pytest.mark.parametrize(
+    "attrs",
+    [
+        {"entity_type": "PERSON", "metadata": {}},  # no type
+        {
+            "type": "chunk",
+            "entity_type": "PERSON",
+            "metadata": {},
+        },  # a chunk node under the entity id
+        {"type": "entity", "entity_type": "", "metadata": {}},  # empty entity_type
+        {"type": "entity", "metadata": {}},  # no entity_type
+        {"type": "entity", "entity_type": 7, "metadata": {}},  # non-string entity_type
+    ],
+    ids=[
+        "no-type",
+        "chunk-node",
+        "empty-entity-type",
+        "no-entity-type",
+        "int-entity-type",
+    ],
+)
 def test_first_write_refuses_a_damaged_persisted_target(make, env, attrs):
     persisted_target(env, **attrs)
     reply = make().ingest(NOTES[0], dict(META))

@@ -39,10 +39,19 @@ import uvicorn  # noqa: E402
 from loguru import logger  # noqa: E402
 
 # Import Memory MCP components
-from src.indexing.vector_indexer import VectorIndexer, chroma_read, write_lock  # noqa: E402
+from src.indexing.vector_indexer import (  # noqa: E402
+    VectorIndexer,
+    chroma_read,
+    write_lock,
+)
 from src.stores.durable_ack import resolve_storage  # noqa: E402
-from src.indexing.embedding_pipeline import DocumentEmbedder, EmbeddingPipeline  # noqa: E402
-from src.indexing.embedding_pipeline import get_embedder as _shared_embedder  # noqa: E402
+from src.indexing.embedding_pipeline import (  # noqa: E402
+    DocumentEmbedder,
+    EmbeddingPipeline,
+)
+from src.indexing.embedding_pipeline import (  # noqa: E402
+    get_embedder as _shared_embedder,
+)
 from src.modes.mode_detector import ModeDetector  # noqa: E402
 from src.routing.query_router import QueryRouter  # noqa: E402
 from src.routing.unified_router import UnifiedRetrievalRouter  # noqa: E402
@@ -199,7 +208,9 @@ _lifecycle_scheduler: Optional[LifecycleScheduler] = None
 _unified_router: Optional[UnifiedRetrievalRouter] = None
 _beads_bridge: Optional[BeadsBridge] = None
 _entity_service: Optional[Any] = None  # EntityService (lazy import)
-_entity_service_error: Optional[str] = None  # K8 r4: why EntityService failed; stores refused until restart
+_entity_service_error: Optional[
+    str
+] = None  # K8 r4: why EntityService failed; stores refused until restart
 _classifier: Optional[Any] = None  # HotColdClassifier (lazy import)
 _ingestion_service: Optional[Any] = None  # MemoryIngestionService (lazy import)
 
@@ -232,7 +243,9 @@ def get_entity_service():
                     logger.info("EntityService initialized (spaCy NER)")
                 except Exception as e:
                     _entity_service_error = f"{type(e).__name__}: {e}"
-                    logger.error(f"EntityService init failed (stores refused until restart): {_entity_service_error}")
+                    logger.error(
+                        f"EntityService init failed (stores refused until restart): {_entity_service_error}"
+                    )
     return _entity_service
 
 
@@ -275,7 +288,9 @@ def get_ingestion_service():
 
                 from src.services.memory_ingestion_service import MemoryIngestionService
 
-                entity_service = get_entity_service()  # before reading _entity_service_error
+                entity_service = (
+                    get_entity_service()
+                )  # before reading _entity_service_error
                 _ingestion_service = MemoryIngestionService(
                     embedder=DocumentEmbedder(get_embedder),
                     indexer=get_indexer(),
@@ -370,8 +385,11 @@ def load_config() -> Dict[str, Any]:
 
 def _storage_paths(config: Dict[str, Any]) -> tuple:
     """(data root, Chroma folder) of every HTTP store, from ONE resolution (durable_ack.resolve_storage):
-    environment first, then the config pair, then the Railway volume; inconsistent inputs raise ValueError."""
-    return resolve_storage((config or {}).get("storage"), default=("/data", "/data/chroma"))
+    environment first, then the config pair, then the Railway volume; inconsistent inputs raise ValueError.
+    """
+    return resolve_storage(
+        (config or {}).get("storage"), default=("/data", "/data/chroma")
+    )
 
 
 def _get_data_dir(config: Dict[str, Any]) -> str:
@@ -459,7 +477,8 @@ def _build_bayesian_network(graph: Any) -> Any:
 def _refresh_bayesian_network(graph: Any) -> bool:
     """After consolidation: rebuild the network of the running processor from graph, so it no longer names absorbed
     entities. True only when a new network was set; otherwise (no processor or Bayesian layer yet, or the build
-    failed) the old network stays and the caller reports False. Never raises: the merge is already saved."""
+    failed) the old network stays and the caller reports False. Never raises: the merge is already saved.
+    """
     engine = getattr(_nexus_processor, "probabilistic_query_engine", None)
     if engine is None or NetworkBuilder is None:
         return False
@@ -478,7 +497,8 @@ def get_nexus_processor() -> NexusProcessor:
     """Lazy initialize NexusProcessor with all tiers. The processor is published under the graph write lock, which
     consolidate_entities holds from merge to network refresh: consolidation either finds the processor and refreshes
     its network, or finds none, and then the publish below sees the replaced graph and rebuilds the network from it.
-    Lock order: _nexus_lock, then the graph write lock (consolidation never takes _nexus_lock)."""
+    Lock order: _nexus_lock, then the graph write lock (consolidation never takes _nexus_lock).
+    """
     global _nexus_processor
     if _nexus_processor is None:
         with _nexus_lock:
@@ -487,7 +507,9 @@ def get_nexus_processor() -> NexusProcessor:
                 graph_query_engine = get_graph_query_engine()
 
                 probabilistic_engine = None
-                graph = graph_service.graph  # built from outside the write lock; checked again at publication
+                graph = (
+                    graph_service.graph
+                )  # built from outside the write lock; checked again at publication
                 if NetworkBuilder is not None and ProbabilisticQueryEngine is not None:
                     bayesian_network = _build_bayesian_network(graph)
                     probabilistic_engine = ProbabilisticQueryEngine(
@@ -505,8 +527,13 @@ def get_nexus_processor() -> NexusProcessor:
                     embedding_pipeline=get_embedder(),
                 )
                 with graph_service.write_lock:
-                    if probabilistic_engine is not None and graph_service.graph is not graph:
-                        probabilistic_engine.set_network(_build_bayesian_network(graph_service.graph))
+                    if (
+                        probabilistic_engine is not None
+                        and graph_service.graph is not graph
+                    ):
+                        probabilistic_engine.set_network(
+                            _build_bayesian_network(graph_service.graph)
+                        )
                     _nexus_processor = processor
     return _nexus_processor
 
@@ -703,8 +730,13 @@ async def lifecycle_status() -> Dict[str, Any]:
         )
         result = {"stats": stage_stats}
         get_entity_service()  # lazy, as /health does: the fault is known before the first store
-        if _entity_service_error:  # K8 r4: as stdio lifecycle_status; stores are refused while it lasts
-            result["entity_extraction"] = {"status": "faulted", "error": _entity_service_error}
+        if (
+            _entity_service_error
+        ):  # K8 r4: as stdio lifecycle_status; stores are refused while it lasts
+            result["entity_extraction"] = {
+                "status": "faulted",
+                "error": _entity_service_error,
+            }
         return result
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
@@ -719,7 +751,9 @@ async def raptor_cluster() -> Dict[str, Any]:
         indexer = get_indexer()
         # Assayer r2: off the event loop, as the routes below; a reader-error reset may wait for a writer
         all_data = await asyncio.to_thread(
-            chroma_read, indexer, lambda c: c.get(include=["documents", "embeddings", "metadatas"])
+            chroma_read,
+            indexer,
+            lambda c: c.get(include=["documents", "embeddings", "metadatas"]),
         )
         if not all_data.get("documents"):
             return {"status": "no_chunks", "clusters": 0}
@@ -765,18 +799,27 @@ async def consolidate_entities() -> Dict[str, Any]:
     """Merge duplicate entity nodes of the knowledge graph and save it, under the data folder's write lock (the one
     ingestion and lifecycle hold). The reply says what was saved; a graph that failed to load is refused (503) and a
     failed save is an error (500, the merges taken back), never a 200. After a saved merge the HTTP Bayesian network
-    is rebuilt from the merged graph (bayesian_network_refreshed says whether it was)."""
+    is rebuilt from the merged graph (bayesian_network_refreshed says whether it was).
+    """
     from src.services.entity_service import EntityConsolidator
 
     def run() -> Dict[str, Any]:
         with write_lock(get_indexer()):
             try:
-                graph_service = get_graph_service()  # K8: raises while graph.json failed to load
+                graph_service = (
+                    get_graph_service()
+                )  # K8: raises while graph.json failed to load
             except RuntimeError as e:
-                raise HTTPException(status_code=503, detail=f"Refused: {e}; no entity was merged") from None
+                raise HTTPException(
+                    status_code=503, detail=f"Refused: {e}; no entity was merged"
+                ) from None
             with graph_service.write_lock:  # the network is built from the graph just published
-                result = graph_service.consolidate_entities(EntityConsolidator(similarity_threshold=0.85))
-                result["bayesian_network_refreshed"] = result["saved"] and _refresh_bayesian_network(graph_service.graph)
+                result = graph_service.consolidate_entities(
+                    EntityConsolidator(similarity_threshold=0.85)
+                )
+                result["bayesian_network_refreshed"] = result[
+                    "saved"
+                ] and _refresh_bayesian_network(graph_service.graph)
             return result
 
     try:
@@ -1000,7 +1043,9 @@ async def obsidian_sync(request: ObsidianSyncRequest) -> Dict[str, Any]:
                 status_code=400, detail=f"Vault not found: {request.vault_path}"
             )
 
-        client = ObsidianMCPClient(vault_path=request.vault_path, embedder=get_embedder())
+        client = ObsidianMCPClient(
+            vault_path=request.vault_path, embedder=get_embedder()
+        )
         result = client.sync_vault()
 
         return {

@@ -35,10 +35,16 @@ DOCUMENT = "Document"
 PROMPTS = (QUERY, DOCUMENT)
 # Similarity lines calibrated for THIS model (laneC/work/p1a/calib_1a.py -> calib-1a.json): the gemma value at
 # the quantile where the MiniLM line sat on fixed pairs from the judged backup corpus. Old MiniLM value after "was".
-CONSOLIDATION_THRESHOLD = 0.973  # was 0.95; distinct-pair merge rate 6.9e-6 kept, planted near-dups 299/300
+CONSOLIDATION_THRESHOLD = (
+    0.973  # was 0.95; distinct-pair merge rate 6.9e-6 kept, planted near-dups 299/300
+)
 DEDUP_THRESHOLD = 0.973  # was 0.95; same pairs and rule as consolidation
-CHUNK_BOUNDARY_THRESHOLD = 0.807  # was 0.5; adjacent-sentence boundary rate 0.950 kept (3000 pairs)
-ENTITY_LINK_THRESHOLD = 0.929  # was 0.85; entity-name pair link rate 1.6e-4 kept (1500 names)
+CHUNK_BOUNDARY_THRESHOLD = (
+    0.807  # was 0.5; adjacent-sentence boundary rate 0.950 kept (3000 pairs)
+)
+ENTITY_LINK_THRESHOLD = (
+    0.929  # was 0.85; entity-name pair link rate 1.6e-4 kept (1500 names)
+)
 
 # ponytail: bounded provenance ledger; a caller that encodes more than this before writing gets a refusal
 ISSUED_CAP = 65536
@@ -90,13 +96,18 @@ class WeightLoadLockTimeoutError(RuntimeError):
 def _machine_lock_path() -> str:
     """One lock file per machine, whatever TEMP a process has. Windows: the common application data folder
     (%ProgramData%), read from the shell API rather than the environment. Elsewhere: /tmp, not TMPDIR.
-    ponytail: one user per machine; a second account cannot open a lock file the first one created."""
+    ponytail: one user per machine; a second account cannot open a lock file the first one created.
+    """
     if os.name == "nt":
         import ctypes
 
         buf = ctypes.create_unicode_buffer(260)
-        if ctypes.windll.shell32.SHGetFolderPathW(None, 0x23, None, 0, buf) != 0:  # CSIDL_COMMON_APPDATA
-            raise OSError("cannot resolve the common application data folder for the weight-load lock")
+        if (
+            ctypes.windll.shell32.SHGetFolderPathW(None, 0x23, None, 0, buf) != 0
+        ):  # CSIDL_COMMON_APPDATA
+            raise OSError(
+                "cannot resolve the common application data folder for the weight-load lock"
+            )
         return os.path.join(buf.value, "memory-mcp", "weight-load.lock")
     return "/tmp/memory-mcp-weight-load.lock"
 
@@ -146,7 +157,9 @@ def weight_load_lock():
                     f"another process held {WEIGHT_LOCK_PATH} for {WEIGHT_LOCK_TIMEOUT_S:.0f} s; no weights loaded"
                 )
             if not waited:
-                logger.info(f"Waiting for the weight-load lock {WEIGHT_LOCK_PATH} (another process is loading)")
+                logger.info(
+                    f"Waiting for the weight-load lock {WEIGHT_LOCK_PATH} (another process is loading)"
+                )
                 waited = True
             time.sleep(0.25)
         try:
@@ -156,7 +169,9 @@ def weight_load_lock():
 
 
 def _digest(vector) -> bytes:
-    return hashlib.sha1(np.ascontiguousarray(vector, dtype=np.float32).tobytes()).digest()
+    return hashlib.sha1(
+        np.ascontiguousarray(vector, dtype=np.float32).tobytes()
+    ).digest()
 
 
 class EmbeddingPipeline:
@@ -183,7 +198,9 @@ class EmbeddingPipeline:
                 f"embedding model {model_name}@{revision} is not the pin {PIN_MODEL}@{PIN_REVISION}"
             )
         if device != "cuda":
-            raise EmbeddingDeviceError(f"embedding device {device!r} refused: the pinned model runs on cuda only")
+            raise EmbeddingDeviceError(
+                f"embedding device {device!r} refused: the pinned model runs on cuda only"
+            )
         if not isinstance(batch_size, int) or batch_size <= 0:
             raise ValueError("batch_size must be a positive integer")
         if not isinstance(max_seq_length, int) or max_seq_length <= 0:
@@ -208,14 +225,20 @@ class EmbeddingPipeline:
         self.max_seq_length = max_seq_length
         self._issued: "OrderedDict[bytes, str]" = OrderedDict()
         self._issued_lock = threading.Lock()
-        logger.info(f"Embedding model {model_name}@{revision[:12]} on cuda float32, dim={self.embedding_dim}")
+        logger.info(
+            f"Embedding model {model_name}@{revision[:12]} on cuda float32, dim={self.embedding_dim}"
+        )
 
-    def _load(self, model_name: str, revision: str, cache_folder: Optional[str]) -> None:
+    def _load(
+        self, model_name: str, revision: str, cache_folder: Optional[str]
+    ) -> None:
         import torch
         from sentence_transformers import SentenceTransformer
 
         if not torch.cuda.is_available():
-            raise EmbeddingDeviceError("CUDA is not available; the pinned model has no CPU fallback")
+            raise EmbeddingDeviceError(
+                "CUDA is not available; the pinned model has no CPU fallback"
+            )
         try:
             self.model = SentenceTransformer(
                 model_name,
@@ -231,7 +254,9 @@ class EmbeddingPipeline:
             ) from e
         param = next(self.model.parameters())
         if param.device.type != "cuda" or param.dtype != torch.float32:
-            raise EmbeddingDeviceError(f"model loaded on {param.device} as {param.dtype}, need cuda float32")
+            raise EmbeddingDeviceError(
+                f"model loaded on {param.device} as {param.dtype}, need cuda float32"
+            )
         missing = [p for p in PROMPTS if p not in (self.model.prompts or {})]
         if missing:
             raise EmbeddingModelMismatchError(f"model has no prompt(s) {missing}")
@@ -247,9 +272,12 @@ class EmbeddingPipeline:
 
     def encode(self, texts: List[str], *, prompt_name: str) -> np.ndarray:
         """Embed texts with the named prompt; float32, one row per text (the model's own Normalize layer
-        makes them unit length; normalizing again would move the vector by about 3e-8)."""
+        makes them unit length; normalizing again would move the vector by about 3e-8).
+        """
         if prompt_name not in PROMPTS:
-            raise ValueError(f"prompt_name must be one of {PROMPTS}, got {prompt_name!r}")
+            raise ValueError(
+                f"prompt_name must be one of {PROMPTS}, got {prompt_name!r}"
+            )
         if len(texts) == 0:
             raise ValueError("Cannot encode empty list")
         if not all(isinstance(t, str) and len(t) > 0 for t in texts):
@@ -261,8 +289,13 @@ class EmbeddingPipeline:
             convert_to_numpy=True,
             show_progress_bar=False,
         ).astype(np.float32)
-        if vectors.shape != (len(texts), self.embedding_dim) or not np.isfinite(vectors).all():
-            raise EmbeddingDimensionError(f"model returned {vectors.shape} or non-finite values")
+        if (
+            vectors.shape != (len(texts), self.embedding_dim)
+            or not np.isfinite(vectors).all()
+        ):
+            raise EmbeddingDimensionError(
+                f"model returned {vectors.shape} or non-finite values"
+            )
         with self._issued_lock:
             for v in vectors:
                 key = _digest(v)
@@ -312,11 +345,18 @@ def get_embedder(config: Optional[Dict[str, Any]] = None) -> EmbeddingPipeline:
             _shared = EmbeddingPipeline(**want)
             return _shared
     if config is not None:
-        have = {"model_name": _shared.model_name, "revision": _shared.revision, "device": "cuda",
-                "batch_size": _shared.batch_size, "max_seq_length": _shared.max_seq_length}
+        have = {
+            "model_name": _shared.model_name,
+            "revision": _shared.revision,
+            "device": "cuda",
+            "batch_size": _shared.batch_size,
+            "max_seq_length": _shared.max_seq_length,
+        }
         diff = {k: (want[k], v) for k, v in have.items() if want[k] != v}
         if diff:
-            raise EmbeddingModelMismatchError(f"config disagrees with the loaded embedder: {diff}")
+            raise EmbeddingModelMismatchError(
+                f"config disagrees with the loaded embedder: {diff}"
+            )
     return _shared
 
 
@@ -324,7 +364,8 @@ class DocumentEmbedder:
     """1C: the pinned model as the idempotent store's document embedder (oracle-v2 CONTRACT, generation sidecars).
 
     encode(texts) returns DOCUMENT vectors, and spec names the configuration a generation sidecar records. The
-    provider is called on first use, so wiring it does not load the model. Only the DOCUMENT prompt is served."""
+    provider is called on first use, so wiring it does not load the model. Only the DOCUMENT prompt is served.
+    """
 
     def __init__(self, provider) -> None:
         self._provider = provider
@@ -349,7 +390,9 @@ class DocumentEmbedder:
 
     def encode(self, texts: List[str], prompt_name: str = DOCUMENT) -> np.ndarray:
         if prompt_name != DOCUMENT:
-            raise EmbeddingProvenanceError(f"the document embedder serves only the {DOCUMENT} prompt")
+            raise EmbeddingProvenanceError(
+                f"the document embedder serves only the {DOCUMENT} prompt"
+            )
         return self._provider().encode(list(texts), prompt_name=DOCUMENT)
 
     def encode_single(self, text: str, prompt_name: str = DOCUMENT) -> np.ndarray:
@@ -365,16 +408,22 @@ def check_vectors(vectors, prompt_name: str) -> EmbeddingPipeline:
     """Refuse any vector the pinned model did not produce in this process with prompt_name."""
     pipe = _shared
     if pipe is None:
-        raise EmbeddingProvenanceError("no pinned embedder is loaded in this process; the vector has no provenance")
+        raise EmbeddingProvenanceError(
+            "no pinned embedder is loaded in this process; the vector has no provenance"
+        )
     for v in vectors:
         a = np.asarray(v, dtype=np.float32)
         if a.ndim != 1 or a.shape[0] != pipe.embedding_dim:
-            raise EmbeddingDimensionError(f"vector of shape {a.shape}; the model's dimension is {pipe.embedding_dim}")
+            raise EmbeddingDimensionError(
+                f"vector of shape {a.shape}; the model's dimension is {pipe.embedding_dim}"
+            )
         made_with = pipe.issued_prompt(a)
         if made_with is None:
             raise EmbeddingProvenanceError(
                 f"vector was not produced by {pipe.model_name}@{pipe.revision[:12]} in this process"
             )
         if made_with != prompt_name:
-            raise EmbeddingProvenanceError(f"vector was made with prompt {made_with}, this write needs {prompt_name}")
+            raise EmbeddingProvenanceError(
+                f"vector was made with prompt {made_with}, this write needs {prompt_name}"
+            )
     return pipe

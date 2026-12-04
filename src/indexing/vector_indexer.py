@@ -9,10 +9,8 @@ from typing import List, Dict, Any, Optional, Tuple, Callable, TypeVar
 import functools
 import gc
 import json
-import os
 import uuid
 import time
-import sqlite3
 import threading
 import weakref
 from pathlib import Path
@@ -74,7 +72,8 @@ try:
 
     class RefuseImplicitEmbedding(EmbeddingFunction):
         """1A: Chroma never embeds text itself. Its default function is ONNX MiniLM (384 dimensions), a second
-        model outside the pin; a document-only add, update, upsert or query_texts call would reach it."""
+        model outside the pin; a document-only add, update, upsert or query_texts call would reach it.
+        """
 
         def __init__(self) -> None:
             pass
@@ -83,6 +82,7 @@ try:
             raise EmbeddingProvenanceError(
                 "Chroma was asked to embed text itself; every vector must come from the pinned embedder"
             )
+
 except ImportError:
     CHROMADB_AVAILABLE = False
     _CHROMA_NOT_FOUND = Exception  # never matched when chromadb absent
@@ -100,8 +100,14 @@ except ImportError:
 READER_MARK = "CHROMA-READER-BROKEN"
 AFTER_RESET = "chroma_after_reset"  # set on an error a read raised after its reset: db_retry never replays it
 # Each entry: every part must be in the InternalError's text.
-_READER_ERRORS = (("Error creating hnsw segment reader", "Nothing found on disk"), ("Error finding id",))
-_LOCK_ERROR = ("database is locked", "database table is locked")  # SQLite's busy/locked errors, as db_retry expects
+_READER_ERRORS = (
+    ("Error creating hnsw segment reader", "Nothing found on disk"),
+    ("Error finding id",),
+)
+_LOCK_ERROR = (
+    "database is locked",
+    "database table is locked",
+)  # SQLite's busy/locked errors, as db_retry expects
 T = TypeVar("T")
 
 
@@ -135,19 +141,24 @@ def write_lock(indexer: Any) -> "threading.RLock":
     (ingestion, lifecycle, migration, the indexer's own writes) and by every connection reset. So a reset waits for a
     writer in another thread and never stops a backend under a write, while a writer's own read may reset (it
     re-enters). Anything else (a test double, no Chroma) gets a lock of its own."""
-    client = getattr(indexer, "client", None) if isinstance(indexer, VectorIndexer) else None
+    client = (
+        getattr(indexer, "client", None) if isinstance(indexer, VectorIndexer) else None
+    )
     return _folder(client._identifier).lock if client is not None else threading.RLock()
 
 
 class ChromaReaderBroken(RuntimeError):
     """Chroma's reader error survived a fresh connection. The message starts with READER_MARK, so the caller's
-    Uncertain reply carries it. Both failed backends are released; the next read opens a fresh one."""
+    Uncertain reply carries it. Both failed backends are released; the next read opens a fresh one.
+    """
 
 
 def is_reader_error(e: BaseException) -> bool:
     """Exactly chromadb's InternalError for one of _READER_ERRORS ("Error creating hnsw segment reader: Nothing found
     on disk", "Error finding id"); nothing else."""
-    return isinstance(e, _CHROMA_INTERNAL) and any(all(p in str(e) for p in parts) for parts in _READER_ERRORS)
+    return isinstance(e, _CHROMA_INTERNAL) and any(
+        all(p in str(e) for p in parts) for parts in _READER_ERRORS
+    )
 
 
 def chroma_read(indexer: Any, fn: Callable[[Any], T]) -> T:
@@ -190,7 +201,9 @@ def db_retry(func):
         # 1A: a contract refusal is final; Keel r1 F3: a read that already went through a reset is never replayed.
         retry=retry_if_exception(
             lambda e: is_lock_error(e)
-            and not isinstance(e, (durable_ack.Unverified, EmbeddingContractError, ChromaReaderBroken))
+            and not isinstance(
+                e, (durable_ack.Unverified, EmbeddingContractError, ChromaReaderBroken)
+            )
             and not getattr(e, AFTER_RESET, False)
         ),
         before_sleep=before_sleep_log(logger, "WARNING"),
@@ -203,13 +216,16 @@ def cosine_distance_scale(collection) -> float:
 
     cosine and ip spaces report 1 - a.b, which is cosine distance for the unit vectors ip is used for. Chroma's l2
     space reports SQUARED euclidean distance: 2 - 2 cos for unit vectors, so half of it is cosine distance (for
-    vectors of other lengths it is a monotone stand-in). Every score mapping downstream stays a cosine mapping."""
+    vectors of other lengths it is a monotone stand-in). Every score mapping downstream stays a cosine mapping.
+    """
     config = getattr(collection, "configuration", None)
     hnsw = config.get("hnsw") if isinstance(config, dict) else None
     if isinstance(hnsw, dict) and hnsw.get("space"):
         space = hnsw["space"]
     elif isinstance(getattr(collection, "metadata", None), dict):
-        space = collection.metadata.get("hnsw:space", "l2")  # Chroma's default space is l2
+        space = collection.metadata.get(
+            "hnsw:space", "l2"
+        )  # Chroma's default space is l2
     else:
         return 1.0  # not a Chroma collection (a test double): its distances are taken as given
     return 0.5 if space == "l2" else 1.0
@@ -318,14 +334,17 @@ class VectorIndexer:
     def _bind_active_generation(self) -> None:
         """1C r3: a standalone indexer (a search tool, the Obsidian client) reads the active generation's
         collection, as the stores do. The manifest (idem_v2, active-generation.json in the data root) is the only
-        selector; an unreadable one raises rather than leaving this indexer on another generation."""
+        selector; an unreadable one raises rather than leaving this indexer on another generation.
+        """
         path = Path(self.persist_directory).parent / "active-generation.json"
         if not path.exists():
             return
         try:
             name = json.loads(path.read_bytes())["collection"]
         except (OSError, ValueError, KeyError, TypeError) as e:
-            raise ValueError(f"{path} is unreadable; not choosing a collection: {e}") from None
+            raise ValueError(
+                f"{path} is unreadable; not choosing a collection: {e}"
+            ) from None
         if not isinstance(name, str):
             raise ValueError(f"{path} names no collection")
         if name != self.collection_name:
@@ -349,23 +368,33 @@ class VectorIndexer:
         except Exception as e:
             if not (is_reader_error(e) or self._replaced(col)):
                 raise
-            logger.warning(f"Chroma read on {self.collection_name} failed on a broken or replaced backend; resetting "
-                           f"the connection once: {e}")
+            logger.warning(
+                f"Chroma read on {self.collection_name} failed on a broken or replaced backend; resetting "
+                f"the connection once: {e}"
+            )
         try:
             self.reset_connection(failed=col._client)
             col = self.collection
             return fn(col)
         except Exception as e:
             if not is_reader_error(e):
-                setattr(e, AFTER_RESET, True)  # Keel r1 F3: read() is the one retry authority for this read
+                setattr(
+                    e, AFTER_RESET, True
+                )  # Keel r1 F3: read() is the one retry authority for this read
                 raise
             error = e
         try:  # David 2026-11-22 19:00: no restart; the next call reads on a fresh backend, never on this one
             self.reset_connection(failed=col._client)
-        except Exception as e:  # this call is Uncertain anyway; the next read reopens a stale indexer itself
-            logger.error(f"Chroma backend could not be reopened after a failed read: {e}")
-        raise ChromaReaderBroken(f"{READER_MARK}: Chroma's reader failed again on a fresh connection; that backend "
-                                 f"is released and the next call opens another ({error})") from error
+        except (
+            Exception
+        ) as e:  # this call is Uncertain anyway; the next read reopens a stale indexer itself
+            logger.error(
+                f"Chroma backend could not be reopened after a failed read: {e}"
+            )
+        raise ChromaReaderBroken(
+            f"{READER_MARK}: Chroma's reader failed again on a fresh connection; that backend "
+            f"is released and the next call opens another ({error})"
+        ) from error
 
     def reopen_if_stale(self) -> None:
         """A reset whose reopen failed (read() after a second reader error) left this indexer on a stopped backend:
@@ -375,23 +404,30 @@ class VectorIndexer:
         if self.client is None or not self._replaced(self.collection):
             return
         try:
-            self.reset_connection(failed=self.collection._client)  # the folder moved past it: nothing is stopped
+            self.reset_connection(
+                failed=self.collection._client
+            )  # the folder moved past it: nothing is stopped
         except Exception as e:
             if self._replaced(self.collection):
-                raise ChromaReaderBroken(f"{READER_MARK}: Chroma could not be reopened after an earlier failed read; "
-                                         f"nothing was read, the next call tries again ({e})") from e
+                raise ChromaReaderBroken(
+                    f"{READER_MARK}: Chroma could not be reopened after an earlier failed read; "
+                    f"nothing was read, the next call tries again ({e})"
+                ) from e
             logger.error(f"Chroma reopen of another indexer on this folder failed: {e}")
 
     def _replaced(self, col: Any) -> bool:
         """col is a Chroma collection whose backend is no longer the folder's live one (a reset stopped it)."""
-        return isinstance(col, Collection) and col._client is not _live_backend(self.client._identifier)
+        return isinstance(col, Collection) and col._client is not _live_backend(
+            self.client._identifier
+        )
 
     def reset_connection(self, failed: Any = None) -> None:
         """Discard this folder's Chroma backend and reopen client and collection for EVERY indexer on the folder, each
         on the collection it is bound to. Runs under the folder's write lock (write_lock): it waits for a writer in
         another thread and re-enters for a writer's own read, so a backend is never stopped under a write.
         failed: the backend (a collection's _client) a read failed on. When the folder has already moved past it
-        (another reader reset first), nothing is stopped; indexers still on a stopped backend are reopened."""
+        (another reader reset first), nothing is stopped; indexers still on a stopped backend are reopened.
+        """
         ident = self.client._identifier
         folder = _folder(ident)
         with folder.lock, _FOLDER_LOCK:
@@ -405,7 +441,9 @@ class VectorIndexer:
                 if ix.client._server is not _live_backend(ident):
                     try:
                         ix._open()
-                    except Exception as e:  # the others are still reopened; this one stays stale and is retried
+                    except (
+                        Exception
+                    ) as e:  # the others are still reopened; this one stays stale and is retried
                         errors.append(e)
             if errors:
                 raise errors[0]
@@ -413,14 +451,19 @@ class VectorIndexer:
     def _open(self) -> None:
         """Reopen this indexer on its folder's live backend (a new one when there is none), on the collection it is
         bound to. Client and collection change together or not at all."""
-        client = chromadb.PersistentClient(path=self.persist_directory, settings=Settings(anonymized_telemetry=False))
+        client = chromadb.PersistentClient(
+            path=self.persist_directory, settings=Settings(anonymized_telemetry=False)
+        )
         collection = client.get_collection(self.collection_name)
         collection._embedding_function = RefuseImplicitEmbedding()
         self.client, self.collection = client, collection
 
-    def use_collection(self, name: str, metadata: Optional[Dict[str, Any]] = None) -> None:
+    def use_collection(
+        self, name: str, metadata: Optional[Dict[str, Any]] = None
+    ) -> None:
         """1C: point this indexer at another collection (a generation's), with the same refusal of implicit
-        embedding as create_collection. metadata given: create the collection when it does not exist."""
+        embedding as create_collection. metadata given: create the collection when it does not exist.
+        """
         if self.client is None:
             raise RuntimeError("ChromaDB is not available")
         try:
@@ -558,7 +601,8 @@ class VectorIndexer:
 
     def check_query(self, query_embedding) -> None:
         """1A: refuse a query vector not produced here by the pinned model, or a mismatched collection.
-        With no pinned model loaded that is a refusal too, unless a trusted query_verifier was installed."""
+        With no pinned model loaded that is a refusal too, unless a trusted query_verifier was installed.
+        """
         if self.query_verifier is not None:
             self.query_verifier(query_embedding, self.collection)
             return
@@ -568,7 +612,8 @@ class VectorIndexer:
     @_writes
     def _verified_add(self, ids, embeddings, documents, metadatas) -> Dict[str, str]:
         """K5: add, then confirm from a fresh read that exactly these rows are in the store.
-        Returns {id: digest of the row as read back}; raises durable_ack.Unverified otherwise."""
+        Returns {id: digest of the row as read back}; raises durable_ack.Unverified otherwise.
+        """
         self.check_write(embeddings)
         before = durable_ack.present_rows(self, ids)
         self.collection.add(
@@ -577,18 +622,28 @@ class VectorIndexer:
         problem, digests = durable_ack.rows_problem(self, ids, documents, metadatas)
         # A re-sync: add leaves an existing id alone. If that row already held this document, bring its
         # metadata up to date and verify the update; a row with another document stays unverified.
-        same = [n for n, cid in enumerate(ids)
-                if str(cid) not in digests and before.get(str(cid), {}).get("chroma:document") == documents[n]]
+        same = [
+            n
+            for n, cid in enumerate(ids)
+            if str(cid) not in digests
+            and before.get(str(cid), {}).get("chroma:document") == documents[n]
+        ]
         if problem and same:
             sids, smeta = [ids[n] for n in same], [metadatas[n] for n in same]
             self.collection.update(ids=sids, metadatas=smeta)
             # the document is checked again AFTER the update, in the same read that yields the digest
-            digests.update(durable_ack.refreshed_rows(self, sids, [documents[n] for n in same], smeta))
+            digests.update(
+                durable_ack.refreshed_rows(
+                    self, sids, [documents[n] for n in same], smeta
+                )
+            )
             if len(digests) == len(ids):
                 problem = None
         if problem:
             raise durable_ack.Unverified(
-                problem, verified=list(digests), unknown=[str(i) for i in ids if str(i) not in digests]
+                problem,
+                verified=list(digests),
+                unknown=[str(i) for i in ids if str(i) not in digests],
             )
         return digests
 
@@ -893,10 +948,14 @@ class VectorIndexer:
             # 1A: new text gets its vector from the pinned embedder, never from Chroma or the old vector
             pipe = embedding_pipeline.loaded_embedder()
             if pipe is None:
-                raise EmbeddingProvenanceError("document update needs the pinned embedder; none is loaded")
+                raise EmbeddingProvenanceError(
+                    "document update needs the pinned embedder; none is loaded"
+                )
             embeddings = pipe.encode(list(documents), prompt_name=DOCUMENT).tolist()
         if embeddings is not None and ids:
-            self.check_write(embeddings)  # 1A: raised to the caller, never swallowed below
+            self.check_write(
+                embeddings
+            )  # 1A: raised to the caller, never swallowed below
 
         try:
             if not ids:
@@ -916,7 +975,10 @@ class VectorIndexer:
 
             self.collection.update(**update_params)
             problem = durable_ack.update_problem(  # K5
-                self, ids, documents=update_params.get("documents"), metadatas=update_params.get("metadatas")
+                self,
+                ids,
+                documents=update_params.get("documents"),
+                metadatas=update_params.get("metadatas"),
             )
             if problem:
                 logger.error(problem)
