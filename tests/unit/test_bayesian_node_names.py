@@ -9,7 +9,7 @@ import pytest
 
 from src.bayesian.node_names import node_for
 
-NODES = {"wilhelmina", "guardspine", "reactor", "new_york", "york", "about"}
+NODES = {"wilhelmina", "guardspine", "reactor", "new_york", "york", "about", "st_louis"}
 
 
 @pytest.mark.parametrize(
@@ -21,6 +21,9 @@ NODES = {"wilhelmina", "guardspine", "reactor", "new_york", "york", "about"}
             "wilhelmina",
         ),  # what the search path extracts from the acceptance query
         ("New York", "new_york"),  # normalized whole name
+        ("St. Louis", "st_louis"),  # the graph drops periods from an entity id
+        (None, None),  # not text: no node, and no exception
+        (7, None),
         ("Old York", None),  # a word of the name is a node; the name is not
         ("York Minster", None),
         ("Wilhelmina Ashgrove", None),  # stored under one token: no partial match
@@ -31,6 +34,16 @@ NODES = {"wilhelmina", "guardspine", "reactor", "new_york", "york", "about"}
 )
 def test_node_for(name, node):
     assert node_for(name, NODES) == node
+
+
+@pytest.mark.parametrize("name", ["New York", "St. Louis", "U.S. Steel", "Wilhelmina"])
+def test_node_for_uses_the_id_rule_of_the_graph(name):
+    """The second candidate is the id EntityService gives an entity of that name. If the two rules drift
+    apart this fails."""
+    from src.services.entity_service import EntityService
+
+    node = EntityService._normalize_entity_text(None, name)
+    assert node_for(name, {node}) == node
 
 
 def test_node_for_prefers_the_name_as_given():
@@ -76,6 +89,12 @@ def test_engine_has_no_answer_for_a_name_that_is_no_node(name):
     engine = _engine_with_network()
     assert _ask(engine, name) is None
     assert _ask(engine, "york") is not None
+
+
+@pytest.mark.parametrize("name", [None, 7, ["york"]])
+def test_engine_has_no_answer_and_does_not_raise_for_a_name_that_is_not_text(name):
+    """As before the mapping existed: such a call gets None."""
+    assert _ask(_engine_with_network(), name) is None
 
 
 def _processor(entity, sync=None):
