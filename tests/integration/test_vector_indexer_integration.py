@@ -5,6 +5,7 @@ Tests ChromaDB metadata query capabilities with real vector operations.
 NASA Rule 10 Compliant: All functions ≤60 LOC
 """
 
+import os
 import pytest
 import tempfile
 import shutil
@@ -37,10 +38,16 @@ class TestVectorIndexerIntegration:
             pass
 
     @pytest.fixture
-    def indexer(self, temp_dir):
+    def indexer(self, temp_dir, monkeypatch):
         """Create indexer instance with temporary ChromaDB directory."""
+        # One store per process (1C): an explicit Chroma folder must be the configured one. For the life of the test
+        # its temp folder is the data directory, and the indexer opens that directory's chroma folder.
+        monkeypatch.setenv("MEMORY_MCP_DATA_DIR", temp_dir)
+        monkeypatch.delenv("CHROMA_PERSIST_DIR", raising=False)
+        persist_dir = os.path.join(temp_dir, "chroma")
+        os.makedirs(persist_dir, exist_ok=True)
         indexer = VectorIndexer(
-            persist_directory=temp_dir, collection_name="test_integration"
+            persist_directory=persist_dir, collection_name="test_integration"
         )
         yield indexer
         # Cleanup
