@@ -38,9 +38,23 @@ def main():
     telemetry_patch = patch("posthog.client.Client._enqueue", new=block_enabled_telemetry)
     telemetry_patch.start()
     try:
+        from src.indexing.embedding_pipeline import EmbeddingDeviceError, get_embedder
         from src.mcp.service_wiring import NexusSearchTool, load_config
         from src.mcp.request_router import handle_call_tool
-        tool = NexusSearchTool(load_config())
+        config = load_config()
+        try:
+            get_embedder(config)  # every store needs it; this is the process's one instance, loaded once
+        except EmbeddingDeviceError as e:
+            import torch
+            if torch.cuda.is_available():
+                raise
+            # The pinned embedder has no CPU fallback (1A), so on a machine without CUDA nothing can be stored
+            # and no tier can be measured. Say so and stop: this is NOT a pass.
+            print("=== gate_tri_tier: NOT RUN ===")
+            print(f"  {e}. Nothing can be stored here, so the gate proved nothing. Run it on a machine with a GPU.")
+            print("::warning title=Tri-tier acceptance gate NOT RUN::No CUDA on this runner; the gate proved nothing here.")
+            return 0
+        tool = NexusSearchTool(config)
         call = lambda n, a: json.dumps(handle_call_tool(n, a, tool), default=str)
 
         call("memory_store", {"text": TEXT, "metadata": {
