@@ -8,7 +8,7 @@ NASA Rule 10 Compliant: All functions ≤60 LOC
 """
 
 from dataclasses import dataclass
-from typing import List, Dict, Any, Optional, Tuple
+from typing import List, Dict, Any, Optional, Sequence, Tuple
 from loguru import logger
 
 from .graph_service import GraphService
@@ -400,11 +400,12 @@ class HippoRagService:
             with self.graph_query_engine.one_graph():  # one graph from seed matching to formatting
                 # Seeds go straight to PPR (successor-only BFS from an entity sink
                 # reached nothing but the seed itself).
-                query_nodes = self._get_query_nodes(query)
+                fill: List[str] = []  # the seeds the query did not name
+                query_nodes = self._get_query_nodes(query, fill)
                 if not query_nodes:
                     return []
 
-                results = self._ppr_rank_and_format(query_nodes, top_k)
+                results = self._ppr_rank_and_format(query_nodes, top_k, fill)
 
                 logger.info(
                     f"Multi-hop retrieve found {len(results)} chunks "
@@ -416,15 +417,18 @@ class HippoRagService:
             logger.error(f"Multi-hop retrieve failed: {e}")
             raise
 
-    def _get_query_nodes(self, query: str) -> List[str]:
+    def _get_query_nodes(
+        self, query: str, fill: Optional[List[str]] = None
+    ) -> List[str]:
         """
         Extract entities from query and match to graph nodes.
 
         Args:
             query: User query text
+            fill: If given, the fill seeds added below are also appended to it
 
         Returns:
-            List of matched node IDs
+            List of matched node IDs: the seeds the query named, then the fill seeds
         """
         query_entities = self._extract_query_entities(query)
         query_nodes = self._match_entities_to_nodes(query_entities)
@@ -436,7 +440,8 @@ class HippoRagService:
 
         # Still < 2 nodes: fill up to 2 seeds with phrase matches (rarest
         # first) whose names are not already chosen. The cap keeps a pile of rare
-        # phrase names from drowning the NER seed.
+        # phrase names from drowning the NER seed, and PPR holds each fill seed to
+        # at most half a named seed's weight (_create_personalization_vector).
         if len(query_nodes) < 2:
             engine = self.graph_query_engine
             chosen = {engine._entity_name(n) for n in query_nodes}
@@ -445,7 +450,10 @@ class HippoRagService:
                 for n in engine._extract_query_entities(query)
                 if n not in query_nodes and engine._entity_name(n) not in chosen
             ]
-            query_nodes = query_nodes + extra[: 2 - len(query_nodes)]
+            extra = extra[: 2 - len(query_nodes)]
+            if fill is not None:
+                fill.extend(extra)
+            query_nodes = query_nodes + extra
 
         if not query_nodes:
             logger.warning(f"No query entities found in graph: {query}")
@@ -454,7 +462,7 @@ class HippoRagService:
         return query_nodes
 
     def _ppr_rank_and_format(
-        self, expanded_entities: List[str], top_k: int
+        self, expanded_entities: List[str], top_k: int, fill: Sequence[str] = ()
     ) -> List[RetrievalResult]:
         """
         Run PPR, rank chunks, and format results.
@@ -462,13 +470,14 @@ class HippoRagService:
         Args:
             expanded_entities: Expanded entity nodes
             top_k: Number of results
+            fill: The entity nodes that are fill seeds (their weight is capped)
 
         Returns:
             List of RetrievalResult objects
         """
         # Run PPR on expanded entity set
         ppr_scores = self.graph_query_engine.personalized_pagerank(
-            query_nodes=expanded_entities, alpha=0.85
+            query_nodes=expanded_entities, alpha=0.85, fill=fill
         )
 
         if not ppr_scores:

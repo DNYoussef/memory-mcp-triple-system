@@ -275,3 +275,123 @@ def test_node_id_query_without_ner_falls_back_to_token_match(tmp_path):
         "c1",
         "c2",
     }
+
+
+# ---- fix 2026-12-04: a fill seed refines the named seeds, it does not outweigh them ----
+
+
+def test_fill_seed_does_not_outrank_the_named_seed(tmp_path):
+    # 'guardspine' is a hub (12 chunks), 'status' a rare word (3 chunks): by 1/degree
+    # alone the rare fill word would take 80 percent of the restart mass.
+    chunks = [(f"g{i}", ["guardspine"]) for i in range(10)]
+    chunks += [("s_only", ["status", "other"])]
+    chunks += [("both1", ["guardspine", "status"]), ("both2", ["guardspine", "status"])]
+    gs = _graph(tmp_path, chunks, names={"guardspine": "GuardSpine"})
+    h = HippoRagService(gs, StubNER("GuardSpine"))
+    query = "What is the status of GuardSpine?"
+    fill = []
+    assert h._get_query_nodes(query, fill) == ["guardspine", "status"]
+    assert fill == ["status"]
+    # both seeds first, then the named entity's chunks, the fill word's own chunk last
+    expected = ["both1", "both2"] + [f"g{i}" for i in range(10)] + ["s_only"]
+    assert _ids(h.retrieve_multi_hop(query, top_k=13)) == expected
+
+
+def test_fill_seed_weight_is_at_most_half_the_weakest_named_seed(tmp_path):
+    chunks = [(f"h{i}", ["hub"]) for i in range(19)] + [("both", ["hub", "rare"])]
+    engine = GraphQueryEngine(_graph(tmp_path, chunks))
+    w = engine._create_personalization_vector(["hub", "rare"], fill=["rare"])
+    assert w["hub"] == pytest.approx(2 * w["rare"])
+    assert sum(w.values()) == pytest.approx(1.0)
+    # a fill seed that is itself the hub keeps its smaller 1/degree weight
+    w = engine._create_personalization_vector(["hub", "rare"], fill=["hub"])
+    assert w["rare"] == pytest.approx(20 * w["hub"])
+    # no named seed, nothing to protect: 1/degree as before
+    w = engine._create_personalization_vector(["hub", "rare"], fill=["hub", "rare"])
+    assert w["rare"] == pytest.approx(20 * w["hub"])
+    # two named seeds: the cap comes from the weaker one (the hub), not from 'mid'
+    chunks = [(f"h{i}", ["hub"]) for i in range(8)]
+    chunks += [("m1", ["mid"]), ("m2", ["mid"]), ("r", ["rare"])]
+    engine = GraphQueryEngine(_graph(tmp_path / "three", chunks))
+    w = engine._create_personalization_vector(["hub", "mid", "rare"], fill=["rare"])
+    assert w["hub"] == pytest.approx(2 * w["rare"])
+    assert w["mid"] == pytest.approx(4 * w["hub"])
+
+
+# ---- review 2026-12-05 (Keel r20): no-fill callers, the retry path, call isolation ----
+
+
+def test_no_fill_public_engine_keeps_the_one_over_degree_vector(tmp_path):
+    chunks = [(f"h{i}", ["hub"]) for i in range(19)] + [("both", ["hub", "rare"])]
+    engine = GraphQueryEngine(_graph(tmp_path, chunks))
+    weights = {"hub": 1 / 20, "rare": 1.0}
+    total = sum(weights.values())
+    old = {n: w / total for n, w in weights.items()}
+    expected = engine._execute_pagerank(old, 0.85, 100, 1e-6)
+    assert engine.personalized_pagerank(["hub", "rare"]) == expected
+    # a fill id that is not a seed neither creates nor suppresses one
+    assert engine.personalized_pagerank(["hub", "rare"], fill=["missing"]) == expected
+
+
+def test_no_ner_token_seeds_are_not_fill(tmp_path):
+    chunks = [(f"h{i}", ["hub"]) for i in range(19)] + [("both", ["hub", "rare"])]
+    h = HippoRagService(_graph(tmp_path, chunks), StubNER())
+    fill = []
+    assert h._get_query_nodes("hub rare", fill) == ["hub", "rare"]
+    assert fill == []
+    real = h.graph_query_engine.personalized_pagerank
+    seen = []
+
+    def recording(*args, **kwargs):
+        seen.append(kwargs.get("fill"))
+        return real(*args, **kwargs)
+
+    h.graph_query_engine.personalized_pagerank = recording
+    assert h.retrieve_multi_hop("hub rare")
+    assert seen == [[]]
+
+
+def test_convergence_retry_keeps_the_capped_vector(tmp_path, monkeypatch):
+    import networkx as nx
+
+    chunks = [(f"h{i}", ["hub"]) for i in range(19)] + [("both", ["hub", "rare"])]
+    engine = GraphQueryEngine(_graph(tmp_path, chunks))
+    expected = engine._create_personalization_vector(["hub", "rare"], fill=["rare"])
+
+    def fail_first(*args, **kwargs):
+        raise nx.PowerIterationFailedConvergence(100)
+
+    engine._execute_pagerank = fail_first
+    monkeypatch.setattr(nx, "pagerank", lambda graph, **kw: kw["personalization"])
+    assert engine.personalized_pagerank(["hub", "rare"], fill=["rare"]) == expected
+
+
+def test_fill_does_not_leak_between_calls(tmp_path):
+    # 'status' is a fill seed in the second call and a primary (token) seed in the third
+    chunks = [(f"g{i}", ["guardspine"]) for i in range(5)]
+    chunks += [("both", ["guardspine", "status"]), ("status_only", ["status"])]
+    h = HippoRagService(_graph(tmp_path, chunks), StubNER("GuardSpine"))
+    real = h.graph_query_engine.personalized_pagerank
+    seen = []
+
+    def recording(*args, **kwargs):
+        seen.append(list(kwargs["fill"]))
+        return real(*args, **kwargs)
+
+    h.graph_query_engine.personalized_pagerank = recording
+    h.retrieve_multi_hop("GuardSpine")
+    h.retrieve_multi_hop("GuardSpine status")
+    h.retrieve_multi_hop("guardspine status")
+    assert seen == [[], ["status"], []]
+
+
+def test_no_ner_single_token_seed_is_primary_and_its_phrase_fill_is_capped(tmp_path):
+    chunks = [(f"h{i}", ["hub"]) for i in range(10)]
+    chunks += [("both", ["hub", "rare_phrase"])]
+    h = HippoRagService(_graph(tmp_path, chunks), StubNER())
+    fill = []
+    nodes = h._get_query_nodes("hub rare phrase", fill)
+    assert nodes == ["hub", "rare_phrase"]
+    assert fill == ["rare_phrase"]
+    w = h.graph_query_engine._create_personalization_vector(nodes, fill)
+    assert w["hub"] == pytest.approx(2 * w["rare_phrase"])

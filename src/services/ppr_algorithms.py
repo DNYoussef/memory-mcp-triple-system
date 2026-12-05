@@ -5,7 +5,7 @@ Extracted from graph_query_engine.py for modularity.
 NASA Rule 10 Compliant: All functions <=60 LOC
 """
 
-from typing import List, Dict
+from typing import List, Dict, Sequence
 import networkx as nx
 from loguru import logger
 
@@ -170,14 +170,20 @@ class PPRAlgorithmsMixin:
         logger.debug(f"Validated {len(valid_nodes)}/{len(nodes)} nodes")
         return valid_nodes
 
-    def _create_personalization_vector(self, nodes: List[str]) -> Dict[str, float]:
+    def _create_personalization_vector(
+        self, nodes: List[str], fill: Sequence[str] = ()
+    ) -> Dict[str, float]:
         """
         Create personalization vector weighting each query node by 1/degree.
 
         A rare seed is more specific than a hub, so it gets more of the restart mass.
+        A fill seed (a phrase match added to top up the seeds the query named) only
+        refines them: however rare it is, its restart weight is at most half that of
+        the weakest named seed. This bounds restart mass, not the final ranking.
 
         Args:
             nodes: List of node IDs
+            fill: The nodes among them that are fill seeds
 
         Returns:
             Dict mapping node_id -> weight (sum = 1.0)
@@ -186,6 +192,14 @@ class PPRAlgorithmsMixin:
             return {}
 
         weights = {node: 1.0 / max(1, self.graph.degree(node)) for node in nodes}
+        named = [w for node, w in weights.items() if node not in fill]
+        if named:
+            # ponytail: fixed one-half cap; make it a setting when a measured query
+            # needs another share
+            cap = min(named) / 2
+            weights = {
+                node: min(w, cap) if node in fill else w for node, w in weights.items()
+            }
         total = sum(weights.values())
         personalization = {node: w / total for node, w in weights.items()}
 
