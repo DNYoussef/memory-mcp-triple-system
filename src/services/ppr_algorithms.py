@@ -183,7 +183,8 @@ class PPRAlgorithmsMixin:
         A keyword seed (a token match used because NER named nothing) weighs
         1 + 1/degree: nothing says the rare word is the one that was meant, so a chunk
         that matches two of the words gets more restart mass than a chunk that matches
-        one, and rarity only decides between chunks that match as many.
+        one. Rarity still counts: it orders chunks that match as many words, and two
+        rare words can outweigh three common ones.
         A fill seed (a phrase match added to top up the seeds the query named) only
         refines them: however rare it is, its restart weight is at most half that of
         the weakest named seed. This bounds restart mass, not the final ranking.
@@ -200,7 +201,7 @@ class PPRAlgorithmsMixin:
             return {}
 
         weights = {node: 1.0 / max(1, self.graph.degree(node)) for node in nodes}
-        # a keyword seed: one for the match; its 1/degree is left to break ties
+        # a keyword seed: one for the match, on top of its 1/degree
         weights = {n: w + 1.0 if n in keyword else w for n, w in weights.items()}
         named = [w for node, w in weights.items() if node not in fill]
         if named:
