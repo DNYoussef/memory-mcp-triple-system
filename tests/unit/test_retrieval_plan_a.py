@@ -436,6 +436,20 @@ def test_keyword_seed_weights(tmp_path):
     assert w["rare"] == pytest.approx(40 * w["hub"])
 
 
+def test_keyword_bonus_is_one_whatever_the_number_of_seeds(tmp_path):
+    chunks = [("two_rare", ["rare_a", "rare_b"])]
+    chunks += [(f"common{i}", ["one", "first", "david"]) for i in range(20)]
+    engine = GraphQueryEngine(_graph(tmp_path, chunks))
+    seeds = ["rare_a", "rare_b", "one", "first", "david"]
+    w = engine._create_personalization_vector(seeds, keyword=seeds)
+    # degree 1 gives 1 + 1 = 2.0; degree 20 gives 1 + 1/20 = 1.05
+    raw = {s: 2.0 if s.startswith("rare") else 1.05 for s in seeds}
+    total = sum(raw.values())
+    assert w == pytest.approx({s: v / total for s, v in raw.items()})
+    # two rare seeds outweigh three common ones
+    assert w["rare_a"] + w["rare_b"] > w["one"] + w["first"] + w["david"]
+
+
 def test_keyword_seeds_keep_a_rare_exact_word(tmp_path):
     # twenty older chunks hold the common word, one newer chunk the exact word
     chunks = [(f"status{i}", ["status"]) for i in range(20)] + [("exact", ["xenolith"])]
