@@ -100,6 +100,8 @@ class HippoRagService:
                 # Fallback for short/keyword queries (e.g. "Tesla") where spaCy NER
                 # extracts nothing from the lack of sentence context: match the
                 # normalized query phrase and tokens directly against graph nodes.
+                # Here these seeds keep 1/degree weights; retrieve_multi_hop, the
+                # deployed path, weighs them 1 + 1/degree (keyword seeds).
                 if not query_nodes:
                     query_nodes = self._match_query_tokens_to_nodes(query)
 
@@ -482,7 +484,7 @@ class HippoRagService:
             expanded_entities: Expanded entity nodes
             top_k: Number of results
             fill: The entity nodes that are fill seeds (their weight is capped)
-            keyword: The entity nodes that are keyword seeds (equal weights)
+            keyword: The entity nodes that are keyword seeds (1 + 1/degree)
 
         Returns:
             List of RetrievalResult objects

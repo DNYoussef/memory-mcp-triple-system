@@ -180,9 +180,10 @@ class PPRAlgorithmsMixin:
         Create personalization vector weighting each query node by 1/degree.
 
         A rare seed is more specific than a hub, so it gets more of the restart mass.
-        A keyword seed (a token match used because NER named nothing) is the
-        exception: nothing says the rare word is the one that was meant, so keyword
-        seeds weigh the same and a chunk gains restart mass for each word it matches.
+        A keyword seed (a token match used because NER named nothing) weighs
+        1 + 1/degree: nothing says the rare word is the one that was meant, so a chunk
+        that matches two of the words gets more restart mass than a chunk that matches
+        one, and rarity only decides between chunks that match as many.
         A fill seed (a phrase match added to top up the seeds the query named) only
         refines them: however rare it is, its restart weight is at most half that of
         the weakest named seed. This bounds restart mass, not the final ranking.
@@ -198,10 +199,9 @@ class PPRAlgorithmsMixin:
         if not nodes:
             return {}
 
-        weights = {
-            node: 1.0 if node in keyword else 1.0 / max(1, self.graph.degree(node))
-            for node in nodes
-        }
+        weights = {node: 1.0 / max(1, self.graph.degree(node)) for node in nodes}
+        # a keyword seed: one for the match; its 1/degree is left to break ties
+        weights = {n: w + 1.0 if n in keyword else w for n, w in weights.items()}
         named = [w for node, w in weights.items() if node not in fill]
         if named:
             # ponytail: fixed one-half cap; make it a setting when a measured query

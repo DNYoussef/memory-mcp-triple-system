@@ -142,7 +142,7 @@ class GraphQueryEngine(PPRAlgorithmsMixin):
         Args:
             query_nodes: List of entity node IDs to start from
             fill: The query nodes that are fill seeds (their weight is capped)
-            keyword: The query nodes that are keyword seeds (equal weights)
+            keyword: The query nodes that are keyword seeds (1 + 1/degree)
             alpha: Damping factor (0.85 = 85% follow edges, 15% teleport)
             max_iter: Maximum iterations for convergence
             tol: Convergence tolerance
@@ -158,7 +158,7 @@ class GraphQueryEngine(PPRAlgorithmsMixin):
                 logger.warning("No valid query nodes found")
                 return {}
 
-            # Create personalization vector (1/degree; keyword seeds equal; fill capped)
+            # Create personalization vector (1/degree; keyword seeds 1 more; fill capped)
             personalization = self._create_personalization_vector(
                 valid_nodes, fill, keyword
             )

@@ -400,10 +400,11 @@ def test_no_ner_single_token_seed_is_primary_and_its_phrase_fill_is_capped(tmp_p
 # ---- fix 2026-12-05: keyword seeds (NER named nothing) weigh the same ----
 
 
-def test_keyword_seeds_rank_by_words_matched_not_by_rarity(tmp_path):
+def test_keyword_seeds_rank_by_words_matched_then_by_rarity(tmp_path):
     # NER finds nothing, so every matching token is a keyword seed. By 1/degree alone
     # 'pilot' (1 chunk) would hold about 70 percent of the restart mass and its chunk
-    # would lead; the chunk that matches two of the three words must lead instead.
+    # would lead; the chunk that matches two of the three words must lead instead,
+    # then the chunks of one word, the rarer word first.
     chunks = [(f"g{i}", ["guardspine"]) for i in range(10)]
     chunks += [("two_words", ["guardspine", "status"])]
     chunks += [("s1", ["status"]), ("s2", ["status"]), ("rare_word", ["pilot"])]
@@ -413,14 +414,17 @@ def test_keyword_seeds_rank_by_words_matched_not_by_rarity(tmp_path):
     nodes = h._get_query_nodes(query, keyword=keyword)
     assert nodes == ["guardspine", "pilot", "status"]
     assert keyword == nodes
-    assert _ids(h.retrieve_multi_hop(query, top_k=14))[0] == "two_words"
+    ids = _ids(h.retrieve_multi_hop(query, top_k=14))
+    assert ids[:2] == ["two_words", "rare_word"]
+    assert set(ids[2:4]) == {"s1", "s2"}
 
 
 def test_keyword_seed_weights(tmp_path):
     chunks = [(f"h{i}", ["hub"]) for i in range(19)] + [("both", ["hub", "rare"])]
     engine = GraphQueryEngine(_graph(tmp_path, chunks))
+    # hub has degree 20 and rare degree 1; a keyword seed weighs 1 + 1/degree
     w = engine._create_personalization_vector(["hub", "rare"], keyword=["hub", "rare"])
-    assert w["hub"] == pytest.approx(w["rare"])
+    assert w["rare"] / w["hub"] == pytest.approx(2.0 / 1.05)
     assert sum(w.values()) == pytest.approx(1.0)
     # a fill seed beside one keyword seed is still held to half of it
     w = engine._create_personalization_vector(
@@ -429,7 +433,14 @@ def test_keyword_seed_weights(tmp_path):
     assert w["hub"] == pytest.approx(2 * w["rare"])
     # a seed that is not a keyword seed keeps 1/degree beside one that is
     w = engine._create_personalization_vector(["hub", "rare"], keyword=["rare"])
-    assert w["rare"] == pytest.approx(20 * w["hub"])
+    assert w["rare"] == pytest.approx(40 * w["hub"])
+
+
+def test_keyword_seeds_keep_a_rare_exact_word(tmp_path):
+    # twenty older chunks hold the common word, one newer chunk the exact word
+    chunks = [(f"status{i}", ["status"]) for i in range(20)] + [("exact", ["xenolith"])]
+    h = HippoRagService(_graph(tmp_path, chunks), StubNER())
+    assert _ids(h.retrieve_multi_hop("xenolith status", top_k=10))[0] == "exact"
 
 
 def test_ner_named_seeds_are_not_keyword_seeds(tmp_path):
@@ -449,3 +460,59 @@ def test_ner_named_seeds_are_not_keyword_seeds(tmp_path):
     h.retrieve_multi_hop("GuardSpine status")
     h.retrieve_multi_hop("guardspine status")
     assert seen == [["guardspine", "status"], [], ["guardspine", "status"]]
+
+
+# ---- review 2026-12-05 (Keel r23): keyword seeds at the edges ----
+
+
+def test_ner_names_missing_from_the_graph_still_give_keyword_seeds(tmp_path):
+    chunks = [(f"g{i}", ["guardspine"]) for i in range(10)]
+    chunks += [("both", ["guardspine", "status"]), ("s", ["status"])]
+    h = HippoRagService(_graph(tmp_path, chunks), StubNER("Missing"))
+    query = "Missing guardspine status"
+    fill, keyword = [], []
+    assert h._get_query_nodes(query, fill, keyword) == ["guardspine", "status"]
+    assert keyword == ["guardspine", "status"] and fill == []
+    named_nothing = _ids(h.retrieve_multi_hop("guardspine status", top_k=10))
+    assert _ids(h.retrieve_multi_hop(query, top_k=10)) == named_nothing
+
+
+def test_single_keyword_seed_keeps_its_phrase_fill_as_fill(tmp_path):
+    chunks = [(f"h{i}", ["hub"]) for i in range(10)]
+    chunks += [(f"r{i}", ["rare_phrase"]) for i in range(4)]
+    h = HippoRagService(_graph(tmp_path, chunks), StubNER())
+    fill, keyword = [], []
+    nodes = h._get_query_nodes("hub rare phrase", fill, keyword)
+    assert nodes == ["hub", "rare_phrase"]
+    assert fill == ["rare_phrase"] and keyword == ["hub"]
+    real = h.graph_query_engine._execute_pagerank
+    seen = []
+
+    def recording(personalization, *args, **kwargs):
+        seen.append(dict(personalization))
+        return real(personalization, *args, **kwargs)
+
+    h.graph_query_engine._execute_pagerank = recording
+    h.retrieve_multi_hop("hub rare phrase")
+    # keyword seed 1 + 1/10; fill seed 1/degree = 1/4, under the cap of half of that
+    assert len(seen) == 1
+    assert seen[0] == pytest.approx({"hub": 1.1 / 1.35, "rare_phrase": 0.25 / 1.35})
+
+
+def test_keyword_vector_on_retry_and_with_unknown_ids(tmp_path, monkeypatch):
+    import networkx as nx
+
+    chunks = [(f"h{i}", ["hub"]) for i in range(19)] + [("both", ["hub", "rare"])]
+    engine = GraphQueryEngine(_graph(tmp_path, chunks))
+    expected = engine.personalized_pagerank(["hub", "rare"])
+    # a keyword id that is not a seed changes nothing
+    unknown = engine.personalized_pagerank(["hub", "rare"], keyword=["missing"])
+    assert unknown == expected
+
+    def fail_first(*args, **kwargs):
+        raise nx.PowerIterationFailedConvergence(100)
+
+    engine._execute_pagerank = fail_first
+    monkeypatch.setattr(nx, "pagerank", lambda graph, **kw: kw["personalization"])
+    retried = engine.personalized_pagerank(["hub", "rare"], keyword=["hub", "rare"])
+    assert retried == pytest.approx({"hub": 1.05 / 3.05, "rare": 2.0 / 3.05})
