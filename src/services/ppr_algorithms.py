@@ -178,8 +178,8 @@ class PPRAlgorithmsMixin:
 
         A rare seed is more specific than a hub, so it gets more of the restart mass.
         A fill seed (a phrase match added to top up the seeds the query named) only
-        refines them: however rare it is, it gets at most half the weight of the
-        weakest named seed, so it cannot pull the results away from what was named.
+        refines them: however rare it is, its restart weight is at most half that of
+        the weakest named seed. This bounds restart mass, not the final ranking.
 
         Args:
             nodes: List of node IDs
