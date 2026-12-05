@@ -275,3 +275,44 @@ def test_node_id_query_without_ner_falls_back_to_token_match(tmp_path):
         "c1",
         "c2",
     }
+
+
+# ---- fix 2026-12-04: a fill seed refines the named seeds, it does not outweigh them ----
+
+
+def test_fill_seed_does_not_outrank_the_named_seed(tmp_path):
+    # 'guardspine' is a hub (12 chunks), 'status' a rare word (3 chunks): by 1/degree
+    # alone the rare fill word would take 80 percent of the restart mass.
+    chunks = [(f"g{i}", ["guardspine"]) for i in range(10)]
+    chunks += [("s_only", ["status", "other"])]
+    chunks += [("both1", ["guardspine", "status"]), ("both2", ["guardspine", "status"])]
+    gs = _graph(tmp_path, chunks, names={"guardspine": "GuardSpine"})
+    h = HippoRagService(gs, StubNER("GuardSpine"))
+    query = "What is the status of GuardSpine?"
+    fill = []
+    assert h._get_query_nodes(query, fill) == ["guardspine", "status"]
+    assert fill == ["status"]
+    # both seeds first, then the named entity's chunks, the fill word's own chunk last
+    expected = ["both1", "both2"] + [f"g{i}" for i in range(10)] + ["s_only"]
+    assert _ids(h.retrieve_multi_hop(query, top_k=13)) == expected
+
+
+def test_fill_seed_weight_is_at_most_half_the_weakest_named_seed(tmp_path):
+    chunks = [(f"h{i}", ["hub"]) for i in range(19)] + [("both", ["hub", "rare"])]
+    engine = GraphQueryEngine(_graph(tmp_path, chunks))
+    w = engine._create_personalization_vector(["hub", "rare"], fill=["rare"])
+    assert w["hub"] == pytest.approx(2 * w["rare"])
+    assert sum(w.values()) == pytest.approx(1.0)
+    # a fill seed that is itself the hub keeps its smaller 1/degree weight
+    w = engine._create_personalization_vector(["hub", "rare"], fill=["hub"])
+    assert w["rare"] == pytest.approx(20 * w["hub"])
+    # no named seed, nothing to protect: 1/degree as before
+    w = engine._create_personalization_vector(["hub", "rare"], fill=["hub", "rare"])
+    assert w["rare"] == pytest.approx(20 * w["hub"])
+    # two named seeds: the cap comes from the weaker one (the hub), not from 'mid'
+    chunks = [(f"h{i}", ["hub"]) for i in range(8)]
+    chunks += [("m1", ["mid"]), ("m2", ["mid"]), ("r", ["rare"])]
+    engine = GraphQueryEngine(_graph(tmp_path / "three", chunks))
+    w = engine._create_personalization_vector(["hub", "mid", "rare"], fill=["rare"])
+    assert w["hub"] == pytest.approx(2 * w["rare"])
+    assert w["mid"] == pytest.approx(4 * w["hub"])

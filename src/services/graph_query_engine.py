@@ -10,7 +10,7 @@ Refactored: Extracted PPR algorithms into separate module.
 See: ppr_algorithms.py
 """
 
-from typing import List, Dict, Tuple, Optional, Any
+from typing import List, Dict, Tuple, Optional, Any, Sequence
 from collections import deque
 import contextlib
 import functools
@@ -133,12 +133,14 @@ class GraphQueryEngine(PPRAlgorithmsMixin):
         alpha: float = 0.85,
         max_iter: int = 100,
         tol: float = 1e-6,
+        fill: Sequence[str] = (),
     ) -> Dict[str, float]:
         """
         Run Personalized PageRank from query nodes with fallback.
 
         Args:
             query_nodes: List of entity node IDs to start from
+            fill: The query nodes that are fill seeds (their weight is capped)
             alpha: Damping factor (0.85 = 85% follow edges, 15% teleport)
             max_iter: Maximum iterations for convergence
             tol: Convergence tolerance
@@ -154,8 +156,8 @@ class GraphQueryEngine(PPRAlgorithmsMixin):
                 logger.warning("No valid query nodes found")
                 return {}
 
-            # Create personalization vector (equal weight)
-            personalization = self._create_personalization_vector(valid_nodes)
+            # Create personalization vector (1/degree, fill seeds capped)
+            personalization = self._create_personalization_vector(valid_nodes, fill)
 
             # Run NetworkX PageRank
             ppr_scores = self._execute_pagerank(
