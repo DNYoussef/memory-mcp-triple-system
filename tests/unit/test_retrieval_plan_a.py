@@ -367,9 +367,31 @@ def test_convergence_retry_keeps_the_capped_vector(tmp_path, monkeypatch):
 
 
 def test_fill_does_not_leak_between_calls(tmp_path):
+    # 'status' is a fill seed in the second call and a primary (token) seed in the third
     chunks = [(f"g{i}", ["guardspine"]) for i in range(5)]
-    chunks += [("both", ["guardspine", "status"])]
+    chunks += [("both", ["guardspine", "status"]), ("status_only", ["status"])]
     h = HippoRagService(_graph(tmp_path, chunks), StubNER("GuardSpine"))
-    first = h.retrieve_multi_hop("GuardSpine")
+    real = h.graph_query_engine.personalized_pagerank
+    seen = []
+
+    def recording(*args, **kwargs):
+        seen.append(list(kwargs["fill"]))
+        return real(*args, **kwargs)
+
+    h.graph_query_engine.personalized_pagerank = recording
+    h.retrieve_multi_hop("GuardSpine")
     h.retrieve_multi_hop("GuardSpine status")
-    assert h.retrieve_multi_hop("GuardSpine") == first
+    h.retrieve_multi_hop("guardspine status")
+    assert seen == [[], ["status"], []]
+
+
+def test_no_ner_single_token_seed_is_primary_and_its_phrase_fill_is_capped(tmp_path):
+    chunks = [(f"h{i}", ["hub"]) for i in range(10)]
+    chunks += [("both", ["hub", "rare_phrase"])]
+    h = HippoRagService(_graph(tmp_path, chunks), StubNER())
+    fill = []
+    nodes = h._get_query_nodes("hub rare phrase", fill)
+    assert nodes == ["hub", "rare_phrase"]
+    assert fill == ["rare_phrase"]
+    w = h.graph_query_engine._create_personalization_vector(nodes, fill)
+    assert w["hub"] == pytest.approx(2 * w["rare_phrase"])
