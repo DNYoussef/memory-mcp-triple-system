@@ -401,11 +401,12 @@ class HippoRagService:
                 # Seeds go straight to PPR (successor-only BFS from an entity sink
                 # reached nothing but the seed itself).
                 fill: List[str] = []  # the seeds the query did not name
-                query_nodes = self._get_query_nodes(query, fill)
+                keyword: List[str] = []  # token matches, when NER named nothing
+                query_nodes = self._get_query_nodes(query, fill, keyword)
                 if not query_nodes:
                     return []
 
-                results = self._ppr_rank_and_format(query_nodes, top_k, fill)
+                results = self._ppr_rank_and_format(query_nodes, top_k, fill, keyword)
 
                 logger.info(
                     f"Multi-hop retrieve found {len(results)} chunks "
@@ -418,7 +419,10 @@ class HippoRagService:
             raise
 
     def _get_query_nodes(
-        self, query: str, fill: Optional[List[str]] = None
+        self,
+        query: str,
+        fill: Optional[List[str]] = None,
+        keyword: Optional[List[str]] = None,
     ) -> List[str]:
         """
         Extract entities from query and match to graph nodes.
@@ -426,6 +430,7 @@ class HippoRagService:
         Args:
             query: User query text
             fill: If given, the fill seeds added below are also appended to it
+            keyword: If given, the token-fallback seeds are also appended to it
 
         Returns:
             List of matched node IDs: the seeds the query named, then the fill seeds
@@ -437,6 +442,8 @@ class HippoRagService:
         # nothing (the deployed seed path; oracle gate F queries a node id).
         if not query_nodes:
             query_nodes = self._match_query_tokens_to_nodes(query)
+            if keyword is not None:
+                keyword.extend(query_nodes)
 
         # Still < 2 nodes: fill up to 2 seeds with phrase matches (rarest
         # first) whose names are not already chosen. The cap keeps a pile of rare
@@ -462,7 +469,11 @@ class HippoRagService:
         return query_nodes
 
     def _ppr_rank_and_format(
-        self, expanded_entities: List[str], top_k: int, fill: Sequence[str] = ()
+        self,
+        expanded_entities: List[str],
+        top_k: int,
+        fill: Sequence[str] = (),
+        keyword: Sequence[str] = (),
     ) -> List[RetrievalResult]:
         """
         Run PPR, rank chunks, and format results.
@@ -471,13 +482,14 @@ class HippoRagService:
             expanded_entities: Expanded entity nodes
             top_k: Number of results
             fill: The entity nodes that are fill seeds (their weight is capped)
+            keyword: The entity nodes that are keyword seeds (equal weights)
 
         Returns:
             List of RetrievalResult objects
         """
         # Run PPR on expanded entity set
         ppr_scores = self.graph_query_engine.personalized_pagerank(
-            query_nodes=expanded_entities, alpha=0.85, fill=fill
+            query_nodes=expanded_entities, alpha=0.85, fill=fill, keyword=keyword
         )
 
         if not ppr_scores:

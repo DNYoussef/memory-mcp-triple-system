@@ -171,12 +171,18 @@ class PPRAlgorithmsMixin:
         return valid_nodes
 
     def _create_personalization_vector(
-        self, nodes: List[str], fill: Sequence[str] = ()
+        self,
+        nodes: List[str],
+        fill: Sequence[str] = (),
+        keyword: Sequence[str] = (),
     ) -> Dict[str, float]:
         """
         Create personalization vector weighting each query node by 1/degree.
 
         A rare seed is more specific than a hub, so it gets more of the restart mass.
+        A keyword seed (a token match used because NER named nothing) is the
+        exception: nothing says the rare word is the one that was meant, so keyword
+        seeds weigh the same and a chunk gains restart mass for each word it matches.
         A fill seed (a phrase match added to top up the seeds the query named) only
         refines them: however rare it is, its restart weight is at most half that of
         the weakest named seed. This bounds restart mass, not the final ranking.
@@ -184,6 +190,7 @@ class PPRAlgorithmsMixin:
         Args:
             nodes: List of node IDs
             fill: The nodes among them that are fill seeds
+            keyword: The nodes among them that are keyword seeds
 
         Returns:
             Dict mapping node_id -> weight (sum = 1.0)
@@ -191,7 +198,10 @@ class PPRAlgorithmsMixin:
         if not nodes:
             return {}
 
-        weights = {node: 1.0 / max(1, self.graph.degree(node)) for node in nodes}
+        weights = {
+            node: 1.0 if node in keyword else 1.0 / max(1, self.graph.degree(node))
+            for node in nodes
+        }
         named = [w for node, w in weights.items() if node not in fill]
         if named:
             # ponytail: fixed one-half cap; make it a setting when a measured query

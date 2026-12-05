@@ -395,3 +395,57 @@ def test_no_ner_single_token_seed_is_primary_and_its_phrase_fill_is_capped(tmp_p
     assert fill == ["rare_phrase"]
     w = h.graph_query_engine._create_personalization_vector(nodes, fill)
     assert w["hub"] == pytest.approx(2 * w["rare_phrase"])
+
+
+# ---- fix 2026-12-05: keyword seeds (NER named nothing) weigh the same ----
+
+
+def test_keyword_seeds_rank_by_words_matched_not_by_rarity(tmp_path):
+    # NER finds nothing, so every matching token is a keyword seed. By 1/degree alone
+    # 'pilot' (1 chunk) would hold about 70 percent of the restart mass and its chunk
+    # would lead; the chunk that matches two of the three words must lead instead.
+    chunks = [(f"g{i}", ["guardspine"]) for i in range(10)]
+    chunks += [("two_words", ["guardspine", "status"])]
+    chunks += [("s1", ["status"]), ("s2", ["status"]), ("rare_word", ["pilot"])]
+    h = HippoRagService(_graph(tmp_path, chunks), StubNER())
+    query = "guardspine pilot status"
+    keyword = []
+    nodes = h._get_query_nodes(query, keyword=keyword)
+    assert nodes == ["guardspine", "pilot", "status"]
+    assert keyword == nodes
+    assert _ids(h.retrieve_multi_hop(query, top_k=14))[0] == "two_words"
+
+
+def test_keyword_seed_weights(tmp_path):
+    chunks = [(f"h{i}", ["hub"]) for i in range(19)] + [("both", ["hub", "rare"])]
+    engine = GraphQueryEngine(_graph(tmp_path, chunks))
+    w = engine._create_personalization_vector(["hub", "rare"], keyword=["hub", "rare"])
+    assert w["hub"] == pytest.approx(w["rare"])
+    assert sum(w.values()) == pytest.approx(1.0)
+    # a fill seed beside one keyword seed is still held to half of it
+    w = engine._create_personalization_vector(
+        ["hub", "rare"], fill=["rare"], keyword=["hub"]
+    )
+    assert w["hub"] == pytest.approx(2 * w["rare"])
+    # a seed that is not a keyword seed keeps 1/degree beside one that is
+    w = engine._create_personalization_vector(["hub", "rare"], keyword=["rare"])
+    assert w["rare"] == pytest.approx(20 * w["hub"])
+
+
+def test_ner_named_seeds_are_not_keyword_seeds(tmp_path):
+    # the same instance: a keyword query, a query NER names, a keyword query again
+    chunks = [(f"g{i}", ["guardspine"]) for i in range(5)]
+    chunks += [("both", ["guardspine", "status"]), ("status_only", ["status"])]
+    h = HippoRagService(_graph(tmp_path, chunks), StubNER("GuardSpine"))
+    real = h.graph_query_engine.personalized_pagerank
+    seen = []
+
+    def recording(*args, **kwargs):
+        seen.append(list(kwargs["keyword"]))
+        return real(*args, **kwargs)
+
+    h.graph_query_engine.personalized_pagerank = recording
+    h.retrieve_multi_hop("guardspine status")
+    h.retrieve_multi_hop("GuardSpine status")
+    h.retrieve_multi_hop("guardspine status")
+    assert seen == [["guardspine", "status"], [], ["guardspine", "status"]]

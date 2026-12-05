@@ -134,6 +134,7 @@ class GraphQueryEngine(PPRAlgorithmsMixin):
         max_iter: int = 100,
         tol: float = 1e-6,
         fill: Sequence[str] = (),
+        keyword: Sequence[str] = (),
     ) -> Dict[str, float]:
         """
         Run Personalized PageRank from query nodes with fallback.
@@ -141,6 +142,7 @@ class GraphQueryEngine(PPRAlgorithmsMixin):
         Args:
             query_nodes: List of entity node IDs to start from
             fill: The query nodes that are fill seeds (their weight is capped)
+            keyword: The query nodes that are keyword seeds (equal weights)
             alpha: Damping factor (0.85 = 85% follow edges, 15% teleport)
             max_iter: Maximum iterations for convergence
             tol: Convergence tolerance
@@ -156,8 +158,10 @@ class GraphQueryEngine(PPRAlgorithmsMixin):
                 logger.warning("No valid query nodes found")
                 return {}
 
-            # Create personalization vector (1/degree, fill seeds capped)
-            personalization = self._create_personalization_vector(valid_nodes, fill)
+            # Create personalization vector (1/degree; keyword seeds equal; fill capped)
+            personalization = self._create_personalization_vector(
+                valid_nodes, fill, keyword
+            )
 
             # Run NetworkX PageRank
             ppr_scores = self._execute_pagerank(
